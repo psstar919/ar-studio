@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AR Editor</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+  :root { --bg:#0d0d17; --panel:#161628; --line:#2b2b47; --ink:#f1f1fb; --muted:#a3a3c2; --accent:#6c5ce7; }
+  * { box-sizing:border-box; min-width:0; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  body { display:grid; grid-template-rows:auto 1fr; height:100vh; }
+  header { display:flex; gap:8px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header a.home { color:var(--muted); text-decoration:none; font-weight:700; margin-right:4px; }
+  #name { width:200px; font-weight:600; }
+  .grow { flex:1; }
+  main { display:grid; grid-template-columns:240px minmax(0,1fr) 280px; min-height:0; }
+  aside { background:var(--panel); overflow:auto; padding:12px; }
+  aside.left { border-right:1px solid var(--line); } aside.right { border-left:1px solid var(--line); }
+  #view { position:relative; min-height:0; }
+  #view canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  #tools { position:absolute; top:10px; left:50%; transform:translateX(-50%); display:flex; gap:6px; background:rgba(13,13,23,.8); padding:6px; border-radius:12px; z-index:2; }
+  h3 { margin:14px 0 8px; font-size:12px; color:var(--muted); font-weight:700; }
+  h3:first-child { margin-top:0; }
+  button, .btn { min-height:36px; padding:0 12px; border-radius:10px; border:1px solid var(--line); background:#202038; color:var(--ink); font:600 13px system-ui; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:6px; text-decoration:none; }
+  button.primary, .btn.primary { background:var(--accent); border-color:var(--accent); }
+  button[aria-pressed=true] { background:var(--accent); border-color:var(--accent); }
+  button:disabled { opacity:.4; cursor:default; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  input, select, textarea { width:100%; min-height:36px; font:14px system-ui; color:var(--ink); background:#0f0f1d; border:1px solid var(--line); border-radius:8px; padding:6px 8px; }
+  input[type=color] { padding:2px; } input[type=checkbox] { width:auto; min-height:auto; }
+  label { display:block; margin:10px 0 4px; color:var(--muted); font-size:12px; }
+  .check { display:flex; gap:8px; align-items:center; margin:6px 0; color:var(--ink); font-size:13px; }
+  #layers { list-style:none; margin:0; padding:0; }
+  #layers li { padding:8px 10px; border-radius:8px; cursor:pointer; display:flex; justify-content:space-between; gap:6px; }
+  #layers li.sel { background:var(--accent); }
+  #layers li small { color:var(--muted); } #layers li.sel small { color:#ddd; }
+  .note { color:var(--muted); font-size:12px; margin:6px 0; }
+  .empty { color:var(--muted); font-size:13px; padding:8px 0; }
+  #targetThumb { width:100%; border-radius:8px; display:block; margin-top:6px; }
+  dialog { background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:16px; padding:20px; max-width:560px; width:92vw; }
+  dialog::backdrop { background:rgba(0,0,0,.6); }
+  #qr { background:#fff; padding:10px; border-radius:10px; width:max-content; margin:10px 0; }
+  code, .mono { font-family:ui-monospace,monospace; font-size:12px; word-break:break-all; }
+  ol { padding-left:18px; } ol li { margin:6px 0; }
+  .progress { height:6px; background:#0f0f1d; border-radius:9px; overflow:hidden; margin-top:6px; } .progress i { display:block; height:100%; width:0; background:var(--accent); }
+  #toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:#000c; padding:8px 14px; border-radius:999px; z-index:50; }
+  #toast[hidden] { display:none; }
+  @media (max-width:900px){
+    body { height:auto; } main { grid-template-columns:minmax(0,1fr); }
+    #view { height:60vh; order:-1; } aside { border:0 !important; border-top:1px solid var(--line) !important; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <a class="home" href="index.html">← Projects</a>
+  <input id="name" aria-label="Project name">
+  <select id="mode" aria-label="AR type" style="width:auto">
+    <option value="image">Image tracking</option>
+    <option value="surface">Floor / table</option>
+    <option value="face">Face</option>
+  </select>
+  <span class="grow"></span>
+  <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
+  <button id="redo" title="Redo (Ctrl+Y)">Redo</button>
+  <button id="preview">Preview</button>
+  <button class="primary" id="publish">Publish</button>
+</header>
+<main>
+  <aside class="left">
+    <h3>Add</h3>
+    <div class="grid2">
+      <button data-add="model">3D model</button>
+      <button data-add="image">Image</button>
+      <button data-add="video">Video</button>
+      <button data-add="text">Text</button>
+      <button data-add="button">Button</button>
+      <button data-add="shape">Shape</button>
+    </div>
+    <input type="file" id="file" hidden>
+    <h3>Layers</h3>
+    <ul id="layers"></ul>
+    <div id="targetBox">
+      <h3>Target picture</h3>
+      <input type="file" id="targetFile" accept="image/*">
+      <img id="targetThumb" alt="" hidden>
+      <button id="compile" style="width:100%;margin-top:8px">Create tracking file</button>
+      <div class="progress" id="prog" hidden><i></i></div>
+      <p class="note" id="compileNote">Use a detailed picture: packaging, poster, card, or a jewellery photo taken from above.</p>
+    </div>
+    <h3>Brand</h3>
+    <label for="brandName">Name shown in viewer</label><input id="brandName">
+    <label for="brandColor">Colour</label><input id="brandColor" type="color" value="#6c5ce7">
+  </aside>
+
+  <div id="view">
+    <div id="tools">
+      <button data-tool="translate" aria-pressed="true" title="Move (W)">Move</button>
+      <button data-tool="rotate" title="Rotate (E)">Rotate</button>
+      <button data-tool="scale" title="Scale (R)">Scale</button>
+    </div>
+  </div>
+
+  <aside class="right" id="props"></aside>
+</main>
+
+<dialog id="pubDlg">
+  <h2 style="margin-top:0">Publish</h2>
+  <ol>
+    <li><button class="primary" id="dlScene">Download scene file</button> <span class="mono" id="sceneFileName"></span></li>
+    <li>On GitHub, open your site's <b>assets</b> folder → <b>Add file → Upload files</b> → drop that file → <b>Commit</b>.</li>
+    <li>Wait about 1 minute. Your experience is now live at:</li>
+  </ol>
+  <div class="mono" id="pubLink"></div>
+  <div id="qr"></div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <button id="copyLink">Copy link</button>
+    <button id="dlQr">Download QR</button>
+    <button id="closeDlg">Close</button>
+  </div>
+  <p class="note" id="sizeNote"></p>
+</dialog>
+<div id="toast" hidden></div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { buildObject, readTransform, applyTransform, animate, uid, fileToDataURI, SHAPES } from './lib/scene.js';
+import { saveProject, getProject } from './lib/store.js';
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const toast = (t) => { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => $('toast').hidden = true, 2200); };
+
+// ---------- load project ----------
+const id = location.hash.slice(1) || uid();
+let project = await getProject(id).catch(() => null);
+if (!project) project = { id, scene: { v: 1, name: 'Untitled AR', mode: 'image', target: {}, brand: { name: '', color: '#6c5ce7' }, objects: [] } };
+const S = project.scene;
+S.target ||= {}; S.brand ||= {}; S.objects ||= [];
+if (!location.hash) history.replaceState(null, '', '#' + id);
+
+// ---------- three.js setup ----------
+const view = $('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+view.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d0d17);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x333344, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(2, 4, 3); scene.add(sun);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 200);
+const orbit = new OrbitControls(camera, renderer.domElement); orbit.enableDamping = true;
+const tc = new TransformControls(camera, renderer.domElement);
+tc.addEventListener('dragging-changed', (e) => { orbit.enabled = !e.value; if (!e.value) commit(); });
+tc.addEventListener('objectChange', () => { const it = sel(); if (it) readTransform(it.root, it.data); });
+scene.add(tc);
+
+const content = new THREE.Group(); scene.add(content);
+const helpers = new THREE.Group(); scene.add(helpers);
+let items = [];
+let selected = null;
+const sel = () => items.find((i) => i.data.id === selected);
+
+function resize() {
+  const w = view.clientWidth, h = view.clientHeight;
+  renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(view);
+
+// ---------- mode helpers (what the content is attached to) ----------
+let targetPlane;
+function buildHelpers() {
+  helpers.clear(); content.rotation.set(0, 0, 0);
+  if (S.mode === 'image') {
+    // picture lies flat (like on a table), content stands on it: rotate the whole "image space"
+    content.rotation.x = -Math.PI / 2; helpers.rotation.x = -Math.PI / 2;
+    const aspect = S.target.aspect || 0.66;
+    const mat = new THREE.MeshBasicMaterial({ color: 0x333355, side: THREE.DoubleSide });
+    if (S.target.image) new THREE.TextureLoader().load(S.target.image, (t) => { t.colorSpace = THREE.SRGBColorSpace; mat.map = t; mat.color.set(0xffffff); mat.needsUpdate = true; });
+    targetPlane = new THREE.Mesh(new THREE.PlaneGeometry(1, aspect), mat);
+    helpers.add(targetPlane);
+    const edge = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, aspect)), new THREE.LineBasicMaterial({ color: 0x6c5ce7 }));
+    helpers.add(edge);
+    camera.position.set(0, 1.1, 1.4); orbit.target.set(0, 0.15, 0);
+  } else if (S.mode === 'surface') {
+    helpers.rotation.x = 0;
+    helpers.add(new THREE.GridHelper(4, 40, 0x6c5ce7, 0x2b2b47));
+    const person = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 1.7, 16), new THREE.MeshBasicMaterial({ color: 0x444466, wireframe: true }));
+    person.position.set(1.4, 0.85, -0.5); helpers.add(person);
+    camera.position.set(1.8, 1.4, 2.4); orbit.target.set(0, 0.4, 0);
+  } else {
+    helpers.rotation.x = 0;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.5, 32, 24), new THREE.MeshStandardMaterial({ color: 0x8a7f99, roughness: 0.8, transparent: true, opacity: 0.55 }));
+    head.scale.set(1, 1.3, 1.05); head.position.set(0, 0.05, -0.45); helpers.add(head);
+    const eyes = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.06, 0.02), new THREE.MeshBasicMaterial({ color: 0x222233 }));
+    eyes.position.set(0, 0.05, 0.08); helpers.add(eyes);
+    camera.position.set(0.9, 0.4, 2.2); orbit.target.set(0, 0, -0.2);
+  }
+  $('targetBox').hidden = S.mode !== 'image';
+  orbit.update();
+}
+
+// ---------- rebuild everything / one object ----------
+async function rebuildAll() {
+  content.clear(); tc.detach();
+  items = [];
+  for (const o of S.objects) { const it = await buildObject(o); content.add(it.root); items.push(it); it.video?.play().catch(() => {}); it.actions.forEach((a) => a.play()); }
+  select(selected && S.objects.find((o) => o.id === selected) ? selected : null);
+}
+async function rebuildOne(o) {
+  const old = items.find((i) => i.data.id === o.id);
+  const it = await buildObject(o);
+  if (old) { content.remove(old.root); old.video?.pause(); items[items.indexOf(old)] = it; } else items.push(it);
+  content.add(it.root); it.video?.play().catch(() => {}); it.actions.forEach((a) => a.play());
+  if (selected === o.id) tc.attach(it.root);
+}
+
+// ---------- history (undo/redo) + autosave ----------
+const past = [], future = [];
+let lastSnap = JSON.stringify(S.objects);
+let saveTimer;
+function commit() {
+  const snap = JSON.stringify(S.objects);
+  if (snap !== lastSnap) { past.push(lastSnap); if (past.length > 60) past.shift(); future.length = 0; lastSnap = snap; }
+  clearTimeout(saveTimer); saveTimer = setTimeout(save, 400);
+  renderLayers(); updateUndo();
+}
+async function save() {
+  try { await saveProject(project); } catch (e) { toast('Could not save: browser storage is full'); }
+}
+function updateUndo() { $('undo').disabled = !past.length; $('redo').disabled = !future.length; }
+async function restore(snap) { S.objects = JSON.parse(snap); lastSnap = snap; await rebuildAll(); renderLayers(); save(); updateUndo(); }
+$('undo').onclick = () => { if (past.length) { future.push(lastSnap); restore(past.pop()); } };
+$('redo').onclick = () => { if (future.length) { past.push(lastSnap); restore(future.pop()); } };
+
+// ---------- adding objects ----------
+const defaults = {
+  image: { p: [0, 0, 0.3], r: [Math.PI / 2, 0, 0] }, surface: { p: [0, 0.5, 0] }, face: { p: [0, 0.75, 0] },
+};
+const pending = { type: null };
+document.querySelectorAll('[data-add]').forEach((b) => b.onclick = () => {
+  const t = b.dataset.add;
+  if (t === 'model' || t === 'image' || t === 'video') {
+    pending.type = t;
+    $('file').accept = t === 'model' ? '.glb,.gltf' : t === 'image' ? 'image/*' : 'video/mp4,video/webm';
+    $('file').value = ''; $('file').click();
+  } else if (t === 'text') add({ type: 'text', name: 'Text', text: 'Hello AR', color: '#ffffff' });
+  else if (t === 'button') add({ type: 'button', name: 'Button', text: 'Buy now', color: '#ffffff', bg: '#6c5ce7', url: 'https://' , s: [0.5, 0.5, 0.5] });
+  else add({ type: 'shape', name: 'Ring', shape: 'ring', hover: true, spin: true });
+});
+$('file').onchange = async () => {
+  const f = $('file').files[0]; if (!f) return;
+  if (f.size > 25e6) { toast('File is over 25 MB: compress it first'); return; }
+  if (f.size > 8e6) toast('Large file: the experience will load slowly on phones');
+  const src = await fileToDataURI(f);
+  const name = f.name.replace(/\.[^.]+$/, '');
+  add({ type: pending.type, name, src, autoplay: true, ...(pending.type === 'model' ? { hover: false } : {}) });
+};
+async function add(o) {
+  o.id = uid(); o.p ||= [...defaults[S.mode].p]; o.r ||= [...(defaults[S.mode].r || [0, 0, 0])]; o.s ||= [0.5, 0.5, 0.5];
+  S.objects.push(o);
+  await rebuildOne(o); select(o.id); commit();
+}
+
+// ---------- selection ----------
+function select(oid) {
+  selected = oid;
+  const it = sel();
+  if (it) tc.attach(it.root); else tc.detach();
+  renderLayers(); renderProps();
+}
+const down = new THREE.Vector2();
+renderer.domElement.addEventListener('pointerdown', (e) => down.set(e.clientX, e.clientY));
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (down.distanceTo(new THREE.Vector2(e.clientX, e.clientY)) > 5 || tc.dragging) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+  const hit = ray.intersectObjects(items.map((i) => i.root), true)[0];
+  let o = hit?.object; while (o && !o.userData.id) o = o.parent;
+  select(o?.userData.id || null);
+});
+
+function renderLayers() {
+  const ul = $('layers');
+  if (!S.objects.length) { ul.innerHTML = '<li class="empty">Nothing yet. Use Add above, or start from a template.</li>'; return; }
+  ul.innerHTML = S.objects.map((o) => `<li data-id="${esc(o.id)}" class="${o.id === selected ? 'sel' : ''}"><span>${esc(o.name || o.type)}</span><small>${esc(o.type)}</small></li>`).join('');
+  ul.querySelectorAll('li[data-id]').forEach((li) => li.onclick = () => select(li.dataset.id));
+}
+
+// ---------- properties panel ----------
+function renderProps() {
+  const P = $('props');
+  const it = sel();
+  if (!it) {
+    P.innerHTML = `<h3>Scene</h3><p class="note">Click an object to edit it. Drag empty space to orbit, scroll to zoom.</p>
+      <p class="note">Keys: <b>W</b> move, <b>E</b> rotate, <b>R</b> scale, <b>Delete</b> remove, <b>Ctrl+D</b> duplicate.</p>
+      <h3>Objects</h3><p class="note">${S.objects.length} object(s)</p>`;
+    return;
+  }
+  const o = it.data;
+  const t = o.type;
+  P.innerHTML = `
+    <h3>${esc(t)}</h3>
+    <label for="pName">Name</label><input id="pName" value="${esc(o.name)}">
+    ${t === 'text' || t === 'button' ? `<label for="pText">Text</label><textarea id="pText" rows="2">${esc(o.text)}</textarea>
+      <div class="grid2"><div><label for="pColor">Text colour</label><input id="pColor" type="color" value="${esc(o.color || '#ffffff')}"></div>
+      ${t === 'button' ? `<div><label for="pBg">Button colour</label><input id="pBg" type="color" value="${esc(o.bg || '#6c5ce7')}"></div>` : ''}</div>` : ''}
+    ${t === 'shape' ? `<label for="pShape">Shape</label><select id="pShape">${Object.keys(SHAPES).map((k) => `<option ${k === o.shape ? 'selected' : ''}>${k}</option>`).join('')}</select>
+      <label for="pColor">Colour</label><input id="pColor" type="color" value="${esc(o.color || '#dff4ff')}">` : ''}
+    ${t === 'model' || t === 'image' || t === 'video' ? `<button id="pReplace" style="margin-top:10px;width:100%">Replace file…</button>` : ''}
+    <label for="pUrl">On tap, open link</label><input id="pUrl" type="url" placeholder="https://…" value="${esc(o.url || '')}">
+    <h3>Animation</h3>
+    <label class="check"><input type="checkbox" id="pPop" ${o.pop !== false ? 'checked' : ''}> Pop in when found</label>
+    <label class="check"><input type="checkbox" id="pHover" ${o.hover ? 'checked' : ''}> Hover (float up and down)</label>
+    <label class="check"><input type="checkbox" id="pSpin" ${o.spin ? 'checked' : ''}> Spin</label>
+    ${t === 'model' || t === 'video' ? `<label class="check"><input type="checkbox" id="pAuto" ${o.autoplay !== false ? 'checked' : ''}> Play ${t === 'model' ? "model's animation" : 'video'} instantly</label>` : ''}
+    <h3>Size</h3>
+    <input id="pSize" type="range" min="0.02" max="3" step="0.01" value="${o.s[0]}">
+    <h3>Position</h3>
+    <div class="grid2" style="grid-template-columns:1fr 1fr 1fr">${['X', 'Y', 'Z'].map((a, i) => `<input aria-label="${a}" data-pi="${i}" type="number" step="0.05" value="${o.p[i]}">`).join('')}</div>
+    <div class="grid2" style="margin-top:14px"><button id="pDup">Duplicate</button><button id="pDel">Delete</button></div>`;
+
+  const on = (idv, ev, fn) => { const el = $(idv); if (el) el.addEventListener(ev, fn); };
+  on('pName', 'input', (e) => { o.name = e.target.value; renderLayers(); clearTimeout(saveTimer); saveTimer = setTimeout(commit, 500); });
+  const rebuildDeb = () => { clearTimeout(rebuildDeb.h); rebuildDeb.h = setTimeout(async () => { await rebuildOne(o); commit(); }, 250); };
+  on('pText', 'input', (e) => { o.text = e.target.value; rebuildDeb(); });
+  on('pColor', 'input', (e) => { o.color = e.target.value; rebuildDeb(); });
+  on('pBg', 'input', (e) => { o.bg = e.target.value; rebuildDeb(); });
+  on('pShape', 'change', (e) => { o.shape = e.target.value; rebuildDeb(); });
+  on('pUrl', 'change', (e) => { o.url = e.target.value.trim() || undefined; commit(); });
+  on('pPop', 'change', (e) => { o.pop = e.target.checked; commit(); });
+  on('pHover', 'change', (e) => { o.hover = e.target.checked; commit(); });
+  on('pSpin', 'change', (e) => { o.spin = e.target.checked; commit(); });
+  on('pAuto', 'change', (e) => { o.autoplay = e.target.checked; commit(); });
+  on('pSize', 'input', (e) => { const v = +e.target.value; o.s = [v, v, v]; applyTransform(it.root, o); });
+  on('pSize', 'change', commit);
+  P.querySelectorAll('[data-pi]').forEach((inp) => inp.onchange = () => { o.p[+inp.dataset.pi] = +inp.value; applyTransform(it.root, o); commit(); });
+  on('pReplace', 'click', () => { pending.type = t; replaceTarget = o; $('file2').click(); });
+  on('pDup', 'click', duplicate);
+  on('pDel', 'click', remove);
+}
+let replaceTarget = null;
+const file2 = document.createElement('input'); file2.type = 'file'; file2.id = 'file2'; file2.hidden = true; document.body.appendChild(file2);
+file2.onchange = async () => { const f = file2.files[0]; if (!f || !replaceTarget) return; replaceTarget.src = await fileToDataURI(f); await rebuildOne(replaceTarget); commit(); file2.value = ''; };
+
+async function duplicate() {
+  const it = sel(); if (!it) return;
+  const o = JSON.parse(JSON.stringify(it.data)); o.id = uid(); o.name = (o.name || o.type) + ' copy'; o.p = o.p.map((v, i) => i === 0 ? v + 0.15 : v);
+  S.objects.push(o); await rebuildOne(o); select(o.id); commit();
+}
+function remove() {
+  const it = sel(); if (!it) return;
+  content.remove(it.root); it.video?.pause(); items = items.filter((i) => i !== it);
+  S.objects = S.objects.filter((o) => o.id !== it.data.id); select(null); commit();
+}
+
+// ---------- tools + keys ----------
+function setTool(m) { tc.setMode(m); document.querySelectorAll('[data-tool]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tool === m)); }
+document.querySelectorAll('[data-tool]').forEach((b) => b.onclick = () => setTool(b.dataset.tool));
+addEventListener('keydown', (e) => {
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); (e.shiftKey ? $('redo') : $('undo')).click(); }
+  else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); $('redo').click(); }
+  else if ((e.ctrlKey || e.metaKey) && k === 'd') { e.preventDefault(); duplicate(); }
+  else if (k === 'w') setTool('translate'); else if (k === 'e') setTool('rotate'); else if (k === 'r') setTool('scale');
+  else if (k === 'delete' || k === 'backspace') remove();
+  else if (k === 'escape') select(null);
+});
+
+// ---------- scene settings ----------
+$('name').value = S.name; $('name').oninput = () => { S.name = $('name').value; clearTimeout(saveTimer); saveTimer = setTimeout(save, 500); };
+$('mode').value = S.mode; $('mode').onchange = () => { S.mode = $('mode').value; buildHelpers(); save(); };
+$('brandName').value = S.brand.name || ''; $('brandName').oninput = () => { S.brand.name = $('brandName').value; save(); };
+$('brandColor').value = S.brand.color || '#6c5ce7'; $('brandColor').oninput = () => { S.brand.color = $('brandColor').value; save(); };
+
+// ---------- target picture + tracking file ----------
+function showTarget() { $('targetThumb').hidden = !S.target.image; if (S.target.image) $('targetThumb').src = S.target.image; $('compileNote').textContent = S.target.mind ? 'Tracking file ready ✓' : 'Use a detailed picture: packaging, poster, card, or a jewellery photo taken from above.'; }
+$('targetFile').onchange = async () => {
+  const f = $('targetFile').files[0]; if (!f) return;
+  // shrink big photos to 1024 px (faster tracking, smaller file)
+  const img = new Image(); img.src = URL.createObjectURL(f); await img.decode();
+  const k = Math.min(1, 1024 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  S.target = { image: c.toDataURL('image/jpeg', 0.9), aspect: c.height / c.width };
+  showTarget(); buildHelpers(); save();
+  $('compile').click();
+};
+$('compile').onclick = async () => {
+  if (!S.target.image) { toast('Choose a target picture first'); return; }
+  $('prog').hidden = false; $('compileNote').textContent = 'Analysing picture… 10–60 seconds';
+  try {
+    const mod = await import('https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image.prod.js');
+    const Compiler = mod.Compiler || window.MINDAR?.IMAGE?.Compiler;
+    const img = new Image(); img.src = S.target.image; await img.decode();
+    const compiler = new Compiler();
+    await compiler.compileImageTargets([img], (p) => $('prog').firstElementChild.style.width = p.toFixed(0) + '%');
+    const buf = await compiler.exportData();
+    S.target.mind = await fileToDataURI(new Blob([buf]));
+    save(); showTarget(); toast('Tracking file created');
+  } catch (e) {
+    console.error(e);
+    $('compileNote').innerHTML = 'Could not create it here. Make it with the free <a style="color:#a29bfe" target="_blank" rel="noopener" href="https://hiukim.github.io/mind-ar-js-doc/tools/compile">MindAR compiler</a>, then choose the .mind file: <input type="file" id="mindFile" accept=".mind">';
+    $('mindFile').onchange = async () => { S.target.mind = await fileToDataURI($('mindFile').files[0]); save(); showTarget(); };
+  }
+  $('prog').hidden = true;
+};
+
+// ---------- preview + publish ----------
+const slug = () => (S.name || 'ar').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'ar';
+$('preview').onclick = async () => {
+  if (S.mode === 'image' && !S.target.mind) { toast('Add a target picture first'); return; }
+  await save(); open('view.html?p=' + encodeURIComponent(id), '_blank');
+};
+$('publish').onclick = async () => {
+  await save();
+  const file = slug() + '.json';
+  const link = new URL('view.html?s=assets/' + file, location.href).href;
+  $('sceneFileName').textContent = file; $('pubLink').textContent = link;
+  $('qr').innerHTML = ''; new QRCode($('qr'), { text: link, width: 200, height: 200 });
+  const mb = new Blob([JSON.stringify(S)]).size / 1e6;
+  $('sizeNote').textContent = `Scene size: ${mb.toFixed(1)} MB` + (mb > 15 ? ' (large; compress models and videos for faster loading)' : '') + (S.mode === 'image' && !S.target.mind ? ' · Warning: no tracking file yet' : '');
+  $('pubDlg').showModal();
+};
+$('dlScene').onclick = () => {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' }));
+  a.download = slug() + '.json'; a.click();
+};
+$('copyLink').onclick = async () => { try { await navigator.clipboard.writeText($('pubLink').textContent); toast('Link copied'); } catch { toast('Select the link and copy it'); } };
+$('dlQr').onclick = () => { const c = $('qr').querySelector('canvas'); if (!c) return; const a = document.createElement('a'); a.download = slug() + '-qr.png'; a.href = c.toDataURL(); a.click(); };
+$('closeDlg').onclick = () => $('pubDlg').close();
+
+// ---------- start ----------
+buildHelpers(); showTarget(); await rebuildAll(); renderLayers(); renderProps(); updateUndo(); resize();
+await save();
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => { const dt = clock.getDelta(); animate(items, dt); orbit.update(); renderer.render(scene, camera); });
+</script>
+</body>
+</html>

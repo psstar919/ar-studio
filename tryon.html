@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Jewellery Try-On</title>
+<style>
+  :root { --accent:#c9a24b; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:#000; color:#fff; font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; overflow:hidden; }
+  #stage { position:fixed; inset:0; }
+  video, #gl { position:absolute; inset:0; width:100%; height:100%; }
+  video { object-fit:cover; }
+  video.mirror { transform:scaleX(-1); }
+  #top { position:fixed; top:calc(env(safe-area-inset-top) + 12px); left:12px; right:12px; z-index:5; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  #brand { background:rgba(0,0,0,.45); padding:6px 14px; border-radius:999px; font-weight:600; backdrop-filter:blur(8px); display:flex; gap:8px; align-items:center; }
+  #brand img { height:24px; }
+  .chip { min-height:44px; min-width:44px; padding:0 14px; border:0; border-radius:999px; background:rgba(0,0,0,.45); color:#fff; font:600 14px system-ui; backdrop-filter:blur(8px); cursor:pointer; }
+  #tabs { position:fixed; left:0; right:0; bottom:calc(env(safe-area-inset-bottom) + 92px); z-index:5; display:flex; justify-content:center; gap:8px; }
+  #tabs button { min-height:44px; padding:0 16px; border-radius:999px; border:1px solid rgba(255,255,255,.35); background:rgba(0,0,0,.4); color:#fff; font:600 14px system-ui; cursor:pointer; backdrop-filter:blur(8px); }
+  #tabs button[aria-pressed=true] { background:var(--accent); border-color:var(--accent); color:#1a1205; }
+  #bar { position:fixed; left:0; right:0; bottom:calc(env(safe-area-inset-bottom) + 20px); z-index:5; display:flex; justify-content:center; align-items:center; gap:14px; }
+  #shot { width:64px; height:64px; border-radius:50%; border:4px solid #fff; background:rgba(255,255,255,.25); cursor:pointer; }
+  .btn { min-height:48px; padding:0 20px; border-radius:999px; background:var(--accent); color:#1a1205; font:700 15px system-ui; text-decoration:none; display:inline-flex; align-items:center; }
+  #hint { position:fixed; top:calc(env(safe-area-inset-top) + 70px); left:50%; transform:translateX(-50%); z-index:5; background:rgba(0,0,0,.55); padding:6px 14px; border-radius:999px; font-size:14px; white-space:nowrap; }
+  #msg { position:fixed; inset:0; z-index:10; display:grid; place-items:center; background:rgba(0,0,0,.75); text-align:center; padding:24px; }
+  #msg[hidden], #hint[hidden], #preview[hidden] { display:none; }
+  #preview { position:fixed; inset:0; z-index:20; background:rgba(0,0,0,.9); display:grid; place-items:center; gap:12px; padding:24px; }
+  #preview img { max-width:100%; max-height:70vh; border-radius:16px; }
+  #preview .row { display:flex; gap:10px; flex-wrap:wrap; justify-content:center; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="video" playsinline muted autoplay></video>
+  <canvas id="gl"></canvas>
+</div>
+<div id="top">
+  <div id="brand"><span id="brandName">Jewellery Try-On</span></div>
+  <button class="chip" id="flip" aria-label="Switch camera">Flip camera</button>
+</div>
+<div id="hint" hidden></div>
+<div id="tabs">
+  <button data-k="ring">Ring</button>
+  <button data-k="earrings">Earrings</button>
+  <button data-k="necklace">Necklace</button>
+</div>
+<div id="bar"><button id="shot" aria-label="Take photo"></button></div>
+<div id="msg"><div id="msgText">Loading try-on…</div></div>
+<div id="preview" hidden>
+  <img id="previewImg" alt="Your try-on photo">
+  <div class="row">
+    <button class="btn" id="share">Share</button>
+    <a class="btn" id="save" download="tryon.jpg">Save photo</a>
+    <button class="chip" id="closePrev">Close</button>
+  </div>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+/*
+  Jewellery try-on (MediaPipe hand + face tracking, three.js rendering)
+  Link options:
+    type=ring|earrings|necklace   which piece opens first   (default ring)
+    ring= / earrings= / necklace= URL of a .glb for that piece (default: built-in gold models)
+    hide=earrings,necklace        hide tabs you don't sell
+    brand, logo, color, buy, buylabel  same as view.html
+*/
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { FilesetResolver, HandLandmarker, FaceLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
+
+const P = new URLSearchParams(location.search);
+const $ = (id) => document.getElementById(id);
+const msg = (t) => { $('msg').hidden = !t; $('msgText').textContent = t || ''; };
+const hint = (t) => { $('hint').hidden = !t; $('hint').textContent = t || ''; };
+
+// ---------- white-label + shop ----------
+$('brandName').textContent = P.get('brand') || 'Jewellery Try-On';
+if (P.get('logo')) { const i = document.createElement('img'); i.src = P.get('logo'); i.alt = ''; $('brand').prepend(i); }
+if (/^[0-9a-fA-F]{3,8}$/.test(P.get('color') || '')) document.documentElement.style.setProperty('--accent', '#' + P.get('color'));
+if (P.get('buy')) {
+  const a = document.createElement('a'); a.className = 'btn'; a.href = P.get('buy'); a.target = '_blank'; a.rel = 'noopener';
+  a.textContent = P.get('buylabel') || 'Buy now'; $('bar').appendChild(a);
+}
+const hidden = (P.get('hide') || '').split(',');
+document.querySelectorAll('#tabs button').forEach((b) => { if (hidden.includes(b.dataset.k)) b.remove(); });
+const track = (e, d = {}) => console.log('[track]', e, d); // connect to analytics later
+
+// ---------- three.js ----------
+const canvas = $('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+const scene = new THREE.Scene();
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; // shiny metal reflections
+scene.add(new THREE.DirectionalLight(0xffffff, 1.5).translateZ(500));
+const camera = new THREE.OrthographicCamera(0, 1, 0, -1, -5000, 5000); // pixel units, set in resize()
+
+const gold = new THREE.MeshStandardMaterial({ color: 0xf1c65e, metalness: 1, roughness: 0.15 });
+const gemMat = new THREE.MeshPhysicalMaterial({ color: 0xdff4ff, metalness: 0, roughness: 0, transmission: 1, thickness: 0.5, ior: 2.4, envMapIntensity: 3 });
+const hideMat = new THREE.MeshBasicMaterial({ colorWrite: false }); // invisible, hides the back of the ring behind the finger
+
+// Built-in models (unit sizes; scaled to the body every frame)
+function makeRing() {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(new THREE.TorusGeometry(1, 0.16, 32, 96), gold));
+  const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.32), gemMat); gem.position.y = 1.25; gem.scale.y = 1.25; g.add(gem);
+  return g;
+}
+function makeEarring() {
+  const g = new THREE.Group();
+  const stud = new THREE.Mesh(new THREE.SphereGeometry(0.18, 24, 16), gold); g.add(stud);
+  const link = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.6, 8), gold); link.position.y = -0.4; g.add(link);
+  const drop = new THREE.Mesh(new THREE.SphereGeometry(0.35, 32, 24), gemMat); drop.scale.y = 1.5; drop.position.y = -1.1; g.add(drop);
+  return g;
+}
+function makeNecklace() {
+  const g = new THREE.Group();
+  const chain = new THREE.Mesh(new THREE.TorusGeometry(1, 0.025, 8, 120, Math.PI), gold); chain.rotation.z = Math.PI; g.add(chain);
+  const pend = new THREE.Mesh(new THREE.OctahedronGeometry(0.14), gemMat); pend.position.y = -1.12; pend.scale.y = 1.4; g.add(pend);
+  return g;
+}
+
+const loader = new GLTFLoader();
+async function custom(url, fallback) {
+  if (!url) return fallback();
+  try {
+    const s = (await loader.loadAsync(url)).scene;
+    const box = new THREE.Box3().setFromObject(s); const size = box.getSize(new THREE.Vector3());
+    s.position.sub(box.getCenter(new THREE.Vector3())); s.scale.setScalar(2 / Math.max(size.x, size.y, size.z));
+    const w = new THREE.Group(); w.add(s); return w;
+  } catch { return fallback(); }
+}
+
+const ring = new THREE.Group(); ring.add(await custom(P.get('ring'), makeRing));
+const fingerHider = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 24), hideMat); fingerHider.renderOrder = -1;
+const earL = await custom(P.get('earrings'), makeEarring);
+const earR = await custom(P.get('earrings'), makeEarring);
+const neck = await custom(P.get('necklace'), makeNecklace);
+for (const o of [ring, fingerHider, earL, earR, neck]) { o.visible = false; scene.add(o); }
+
+// ---------- camera feed ----------
+const video = $('video');
+let facing = 'environment';
+let stream;
+async function startCamera() {
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+  video.srcObject = stream; await video.play();
+  video.classList.toggle('mirror', facing === 'user');
+  resize();
+}
+$('flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; startCamera(); };
+
+// map MediaPipe normalised point → screen pixels (matches object-fit: cover + mirror)
+let W = 1, H = 1, s = 1, ox = 0, oy = 0;
+function resize() {
+  W = innerWidth; H = innerHeight;
+  renderer.setSize(W, H, false);
+  camera.right = W; camera.bottom = -H; camera.updateProjectionMatrix();
+  const vw = video.videoWidth || 1280, vh = video.videoHeight || 720;
+  s = Math.max(W / vw, H / vh); ox = (vw * s - W) / 2; oy = (vh * s - H) / 2;
+}
+addEventListener('resize', resize);
+function px(p) {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  let x = p.x * vw * s - ox; if (facing === 'user') x = W - x;
+  return new THREE.Vector3(x, -(p.y * vh * s - oy), -p.z * vw * s * (facing === 'user' ? 1 : 1));
+}
+
+// smoothing: removes jitter, keeps it responsive (simple adaptive filter)
+const smooth = new Map();
+function sm(key, v, base = 0.35) {
+  const prev = smooth.get(key); if (!prev) { smooth.set(key, v.clone()); return v; }
+  const speed = prev.distanceTo(v);
+  const a = Math.min(0.9, base + speed / 60); // fast movement → follow quickly; still → very steady
+  prev.lerp(v, a); return prev.clone();
+}
+
+// ---------- tracking models ----------
+msg('Loading AR engine…');
+const vision = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+const opts = (m) => ({ baseOptions: { modelAssetPath: m, delegate: 'GPU' }, runningMode: 'VIDEO' });
+let handLm, faceLm;
+async function ensure(kind) {
+  if (kind === 'ring' && !handLm) handLm = await HandLandmarker.createFromOptions(vision, { ...opts('https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'), numHands: 1 });
+  if (kind !== 'ring' && !faceLm) faceLm = await FaceLandmarker.createFromOptions(vision, { ...opts('https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task'), numFaces: 1 });
+}
+
+let mode = P.get('type') || 'ring';
+if (!document.querySelector(`#tabs button[data-k="${mode}"]`)) mode = document.querySelector('#tabs button')?.dataset.k || 'ring';
+async function setMode(k) {
+  mode = k; smooth.clear();
+  document.querySelectorAll('#tabs button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.k === k));
+  msg('Loading…'); await ensure(k); msg('');
+  const wantFront = k !== 'ring';
+  if ((facing === 'user') !== wantFront) { facing = wantFront ? 'user' : 'environment'; await startCamera(); }
+  track('tryon_mode', { k });
+}
+document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => setMode(b.dataset.k));
+
+const up = new THREE.Vector3(0, 1, 0), zAxis = new THREE.Vector3(0, 0, 1);
+
+function placeRing(lm) {
+  // ring sits on the ring finger between knuckle (13) and middle joint (14)
+  const a = px(lm[13]), b = px(lm[14]);
+  const pos = sm('rp', a.clone().lerp(b, 0.38));
+  const dir = sm('rd', b.clone().sub(a).normalize(), 0.25).normalize();
+  const fingerW = sm('rw', new THREE.Vector3(px(lm[9]).distanceTo(px(lm[13])), 0, 0)).x * 0.5; // finger radius ≈ half knuckle gap
+  const q = new THREE.Quaternion().setFromUnitVectors(zAxis, dir); // ring hole follows the finger
+  // keep the stone facing the camera side (back of hand)
+  ring.position.copy(pos); ring.quaternion.copy(q); ring.scale.setScalar(fingerW * 1.05);
+  const side = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+  if (side.z < 0) ring.rotateZ(Math.PI);
+  fingerHider.position.copy(pos);
+  fingerHider.quaternion.setFromUnitVectors(up, dir);
+  fingerHider.scale.set(fingerW * 0.95, fingerW * 4, fingerW * 0.95);
+  ring.visible = fingerHider.visible = true;
+}
+
+function placeFace(lm) {
+  const lc = px(lm[234]), rc = px(lm[454]), chin = px(lm[152]), top = px(lm[10]);
+  const faceW = lc.distanceTo(rc), faceH = top.distanceTo(chin);
+  const down = chin.clone().sub(top).normalize();
+  const roll = Math.atan2(down.x, -down.y);
+  if (mode === 'earrings') {
+    // earlobes sit just below the face edge points, slightly towards the jaw
+    const yaw = (lm[454].z - lm[234].z); // >0 → turned, one ear hidden
+    for (const [ear, p, key, vis] of [[earL, lc, 'el', yaw < 0.06], [earR, rc, 'er', yaw > -0.06]]) {
+      const pos = sm(key, p.clone().addScaledVector(down, faceH * 0.2));
+      ear.position.copy(pos); ear.rotation.set(0, 0, -roll); ear.scale.setScalar(faceW * 0.045);
+      ear.visible = vis;
+    }
+  } else {
+    const pos = sm('nk', chin.clone().addScaledVector(down, faceH * 0.55));
+    neck.position.copy(pos); neck.position.z -= faceW * 0.3;
+    neck.rotation.set(0.35, 0, -roll); neck.scale.setScalar(faceW * 0.55);
+    neck.visible = true;
+  }
+}
+
+let lastT = -1, lostFrames = 0;
+function loop() {
+  requestAnimationFrame(loop);
+  if (video.readyState < 2 || video.currentTime === lastT) { renderer.render(scene, camera); return; }
+  lastT = video.currentTime;
+  const t = performance.now();
+  ring.visible = fingerHider.visible = earL.visible = earR.visible = neck.visible = false;
+  let found = false;
+  if (mode === 'ring' && handLm) {
+    const r = handLm.detectForVideo(video, t);
+    if (r.landmarks?.[0]) { placeRing(r.landmarks[0]); found = true; }
+  } else if (faceLm) {
+    const r = faceLm.detectForVideo(video, t);
+    if (r.faceLandmarks?.[0]) { placeFace(r.faceLandmarks[0]); found = true; }
+  }
+  lostFrames = found ? 0 : lostFrames + 1;
+  if (lostFrames > 15) { smooth.clear(); hint(mode === 'ring' ? 'Show the back of your hand, fingers spread' : 'Look at the camera, hair behind your ears'); }
+  else if (found) hint('');
+  renderer.render(scene, camera);
+}
+
+// ---------- photo capture ----------
+$('shot').onclick = () => {
+  const c = document.createElement('canvas'); c.width = W * 2; c.height = H * 2;
+  const g = c.getContext('2d'); g.scale(2, 2);
+  g.save();
+  if (facing === 'user') { g.translate(W, 0); g.scale(-1, 1); }
+  g.drawImage(video, -ox, -oy, video.videoWidth * s, video.videoHeight * s);
+  g.restore();
+  g.drawImage(canvas, 0, 0, W, H);
+  const url = c.toDataURL('image/jpeg', 0.92);
+  $('previewImg').src = url; $('save').href = url; $('preview').hidden = false;
+  track('photo');
+};
+$('closePrev').onclick = () => $('preview').hidden = true;
+$('share').onclick = async () => {
+  try {
+    const blob = await (await fetch($('previewImg').src)).blob();
+    await navigator.share({ files: [new File([blob], 'tryon.jpg', { type: 'image/jpeg' })], title: $('brandName').textContent });
+  } catch { $('share').textContent = 'Use Save photo'; }
+};
+
+// ---------- start ----------
+try {
+  if (!window.isSecureContext) throw new Error('https needed');
+  await startCamera();
+  await setMode(mode);
+  loop();
+} catch (e) {
+  msg('Camera could not start. Allow camera access and open this link over https in Chrome (Android) or Safari (iPhone).');
+}
+</script>
+</body>
+</html>

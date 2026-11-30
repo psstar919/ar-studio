@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AR Studio</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root { --bg:#0b0b14; --panel:#14142a; --line:#2a2a48; --ink:#f2f2ff; --muted:#a3a3c4; --accent:#6c5ce7; --gold:#e7c26a; }
+  * { box-sizing:border-box; min-width:0; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 Inter,system-ui,sans-serif; }
+  .wrap { max-width:1200px; margin:0 auto; padding:0 max(5vw,16px); }
+  header { padding:40px 0 24px; display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:24px; align-items:center; }
+  h1 { font:700 clamp(32px,5vw,52px)/1.05 'Space Grotesk',sans-serif; margin:0 0 12px; text-wrap:balance; }
+  header p { color:var(--muted); margin:0 0 20px; max-width:56ch; }
+  .hero { aspect-ratio:4/3; border-radius:24px; background:radial-gradient(circle at 60% 40%, #2d2470, #0b0b14 70%); position:relative; overflow:hidden; border:1px solid var(--line); }
+  .hero svg { position:absolute; inset:0; width:100%; height:100%; }
+  @media (max-width:760px){ header { grid-template-columns:1fr; } .hero { order:-1; aspect-ratio:16/9; } }
+  h2 { font:700 22px 'Space Grotesk',sans-serif; margin:36px 0 14px; }
+  .btn { min-height:44px; padding:0 18px; border-radius:999px; border:1px solid var(--line); background:#1e1e3a; color:var(--ink); font:600 15px Inter,sans-serif; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; gap:8px; }
+  .btn.primary { background:var(--accent); border-color:var(--accent); }
+  .row { display:flex; gap:10px; flex-wrap:wrap; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:16px; display:flex; flex-direction:column; gap:8px; }
+  .card h3 { margin:0; font-size:17px; }
+  .card p { margin:0; color:var(--muted); font-size:14px; flex:1; }
+  .tag { font-size:12px; color:var(--gold); font-weight:600; }
+  .card .row .btn { min-height:38px; padding:0 14px; font-size:14px; }
+  .empty { color:var(--muted); padding:20px; border:1px dashed var(--line); border-radius:18px; }
+  footer { color:var(--muted); font-size:14px; padding:40px 0; }
+  :focus-visible { outline:3px solid #a29bfe; outline-offset:2px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Your own AR studio</h1>
+      <p>Build augmented reality that opens in any phone browser: on pictures, on the floor, or on faces. No app, no fees. Everything is saved in this browser and hosted free on GitHub Pages.</p>
+      <div class="row">
+        <button class="btn primary" data-new="image">New image AR</button>
+        <button class="btn" data-new="surface">New floor / table AR</button>
+        <button class="btn" data-new="face">New face AR</button>
+      </div>
+    </div>
+    <div class="hero" aria-hidden="true">
+      <svg viewBox="0 0 400 300">
+        <defs>
+          <linearGradient id="g" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#ffe7a3"/><stop offset=".5" stop-color="#e7c26a"/><stop offset="1" stop-color="#8f6a1e"/></linearGradient>
+          <linearGradient id="ph" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#2a2a48"/><stop offset="1" stop-color="#15152a"/></linearGradient>
+        </defs>
+        <rect x="140" y="40" width="120" height="230" rx="20" fill="url(#ph)" stroke="#6c5ce7" stroke-width="2"/>
+        <polygon points="70,250 330,250 290,200 110,200" fill="#6c5ce7" opacity=".25"/>
+        <g>
+          <animateTransform attributeName="transform" type="translate" values="0 0;0 -10;0 0" dur="3s" repeatCount="indefinite"/>
+          <ellipse cx="200" cy="150" rx="42" ry="14" fill="none" stroke="url(#g)" stroke-width="10"/>
+          <polygon points="200,100 214,122 200,140 186,122" fill="#dff4ff" stroke="#fff" stroke-width="1.5"/>
+        </g>
+        <ellipse cx="200" cy="215" rx="40" ry="6" fill="#000" opacity=".35"/>
+        <circle cx="300" cy="80" r="3" fill="#fff"/><circle cx="96" cy="110" r="2" fill="#fff"/><circle cx="320" cy="170" r="2" fill="#e7c26a"/>
+      </svg>
+    </div>
+  </header>
+
+  <h2>Your projects</h2>
+  <div class="row" style="margin-bottom:14px">
+    <label class="btn" for="importFile">Import scene file</label>
+    <input type="file" id="importFile" accept=".json,application/json" hidden>
+  </div>
+  <div id="projects" class="grid"></div>
+
+  <h2>Start from a template</h2>
+  <div id="templates" class="grid"></div>
+
+  <h2>Tools</h2>
+  <div class="grid">
+    <div class="card"><span class="tag">Try-on</span><h3>Jewellery try-on</h3><p>Rings on the finger, earrings and necklaces on the face, with photo capture.</p><div class="row"><a class="btn" href="tryon.html">Open</a></div></div>
+    <div class="card"><span class="tag">Quick</span><h3>Quick link creator</h3><p>One model or several jewellery pieces, as a link and QR code in a few seconds.</p><div class="row"><a class="btn" href="quick.html">Open</a></div></div>
+  </div>
+  <footer>Open-source stack: three.js, MindAR, model-viewer, MediaPipe. Your projects stay in this browser until you publish them.</footer>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import { listProjects, saveProject, deleteProject, getProject } from './lib/store.js';
+import { uid } from './lib/scene.js';
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const MODE = { image: 'Image tracking', surface: 'Floor / table', face: 'Face' };
+const UP = [Math.PI / 2, 0, 0]; // stand up on a flat picture
+
+const TEMPLATES = [
+  { name: 'Jewellery sparkle', mode: 'image', desc: 'Scan the box or card: a ring pops up, floats and spins, with a shop button.', objects: [
+    { type: 'shape', name: 'Ring', shape: 'ring', hover: true, spin: true, p: [0, 0, 0.35], r: UP, s: [0.6, 0.6, 0.6] },
+    { type: 'shape', name: 'Gem', shape: 'gem', color: '#ff6fa8', hover: true, spin: true, p: [0.32, 0.05, 0.2], r: UP, s: [0.12, 0.12, 0.12] },
+    { type: 'button', name: 'Shop button', text: 'Shop this ring', bg: '#c9a24b', color: '#1a1205', url: 'https://example.com', p: [0, -0.32, 0.08], r: UP, s: [0.45, 0.45, 0.45] },
+  ] },
+  { name: 'Business card', mode: 'image', desc: 'Your card comes alive: name, title and buttons to call or visit.', objects: [
+    { type: 'text', name: 'Name', text: 'Your Name', color: '#ffffff', p: [0, 0.05, 0.32], r: UP, s: [0.7, 0.7, 0.7], hover: true },
+    { type: 'text', name: 'Title', text: 'Founder · Company', color: '#e7c26a', p: [0, 0.05, 0.2], r: UP, s: [0.6, 0.6, 0.6] },
+    { type: 'button', name: 'Website', text: 'Visit website', url: 'https://example.com', p: [-0.22, -0.2, 0.06], r: UP, s: [0.35, 0.35, 0.35] },
+    { type: 'button', name: 'Call', text: 'Call me', bg: '#00b894', url: 'tel:+910000000000', p: [0.22, -0.2, 0.06], r: UP, s: [0.3, 0.3, 0.3] },
+  ] },
+  { name: 'Greeting', mode: 'image', desc: 'Hearts float up from a printed card with your message.', objects: [
+    { type: 'shape', name: 'Heart', shape: 'heart', hover: true, spin: true, p: [0, 0, 0.32], r: UP, s: [0.45, 0.45, 0.45] },
+    { type: 'shape', name: 'Small heart', shape: 'heart', color: '#ff9ec7', hover: true, spin: true, p: [-0.3, 0.05, 0.22], r: UP, s: [0.18, 0.18, 0.18] },
+    { type: 'text', name: 'Message', text: 'Happy Birthday!', color: '#ffffff', p: [0, 0, 0.62], r: UP, s: [0.7, 0.7, 0.7] },
+  ] },
+  { name: 'Product on the floor', mode: 'surface', desc: 'Place a product at real size in your room. Replace the shape with your .glb.', objects: [
+    { type: 'shape', name: 'Product', shape: 'sphere', p: [0, 0.25, 0], s: [0.5, 0.5, 0.5] },
+    { type: 'button', name: 'Buy', text: 'Buy now', url: 'https://example.com', p: [0, 0.65, 0], s: [0.3, 0.3, 0.3] },
+  ] },
+  { name: 'Crown filter', mode: 'face', desc: 'A gold crown with jewels sits on the head and follows it.', objects: [
+    { type: 'shape', name: 'Crown', shape: 'crown', color: '#ff3366', p: [0, 0.78, -0.45], s: [1.05, 1.05, 1.05] },
+  ] },
+];
+
+async function newProject(mode, tpl) {
+  const id = uid();
+  const objects = (tpl?.objects || []).map((o) => ({ id: uid(), ...structuredClone(o), r: o.r ? [...o.r] : [0, 0, 0] }));
+  await saveProject({ id, scene: { v: 1, name: tpl?.name || 'Untitled AR', mode, target: {}, brand: { name: '', color: '#6c5ce7' }, objects } });
+  location.href = 'editor.html#' + id;
+}
+document.querySelectorAll('[data-new]').forEach((b) => b.onclick = () => newProject(b.dataset.new));
+
+$('templates').innerHTML = TEMPLATES.map((t, i) => `<div class="card"><span class="tag">${MODE[t.mode]}</span><h3>${esc(t.name)}</h3><p>${esc(t.desc)}</p><div class="row"><button class="btn" data-tpl="${i}">Use template</button></div></div>`).join('');
+document.querySelectorAll('[data-tpl]').forEach((b) => b.onclick = () => { const t = TEMPLATES[+b.dataset.tpl]; newProject(t.mode, t); });
+
+async function render() {
+  let list = [];
+  try { list = await listProjects(); } catch { }
+  const el = $('projects');
+  if (!list.length) { el.innerHTML = '<div class="empty">No projects yet. Start a new one above or pick a template below.</div>'; return; }
+  el.innerHTML = list.map((p) => `<div class="card"><span class="tag">${MODE[p.scene.mode] || ''}</span><h3>${esc(p.scene.name)}</h3>
+    <p>${p.scene.objects.length} object(s) · edited ${new Date(p.updated).toLocaleString()}</p>
+    <div class="row"><a class="btn" href="editor.html#${encodeURIComponent(p.id)}">Edit</a><a class="btn" href="view.html?p=${encodeURIComponent(p.id)}" target="_blank" rel="noopener">Preview</a><button class="btn" data-dup="${esc(p.id)}">Copy</button><button class="btn" data-del="${esc(p.id)}">Delete</button></div></div>`).join('');
+  el.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => {
+    if (b.dataset.confirm) { await deleteProject(b.dataset.del); render(); }
+    else { b.dataset.confirm = '1'; b.textContent = 'Tap again to delete'; }
+  });
+  el.querySelectorAll('[data-dup]').forEach((b) => b.onclick = async () => {
+    const p = await getProject(b.dataset.dup); await saveProject({ id: uid(), scene: { ...p.scene, name: p.scene.name + ' copy' } }); render();
+  });
+}
+$('importFile').onchange = async () => {
+  try {
+    const scene = JSON.parse(await $('importFile').files[0].text());
+    if (!Array.isArray(scene.objects)) throw 0;
+    const id = uid(); await saveProject({ id, scene }); location.href = 'editor.html#' + id;
+  } catch { alert('That is not a scene file.'); }
+};
+render();
+</script>
+</body>
+</html>
