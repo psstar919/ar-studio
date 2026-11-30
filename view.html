@@ -149,6 +149,10 @@ async function startImage() {
   msg(''); hint('Point the camera at the picture'); track('ar_start');
 
   const tp = new THREE.Vector3(), tq = new THREE.Quaternion(), ts = new THREE.Vector3();
+  const isGlitch = (L, p, q, sc) => {
+    const r = sc.x / Math.max(L.scl.x, 1e-6);
+    return r > 1.3 || r < 0.77 || L.quat.angleTo(q) > 0.6 || p.distanceTo(L.pos) > 0.6 * L.scl.x;
+  };
   const clock = new THREE.Clock();
   renderer.setAnimationLoop(() => {
     const dt = Math.min(clock.getDelta(), 0.05), now = performance.now();
@@ -156,8 +160,11 @@ async function startImage() {
       if (L.tracking) {
         L.anchor.group.updateMatrixWorld(true);
         L.anchor.group.matrixWorld.decompose(tp, tq, ts);
-        if (!L.placed) { L.pos.copy(tp); L.quat.copy(tq); L.scl.copy(ts); L.placed = true; }
-        else {
+        if (!L.placed) { L.pos.copy(tp); L.quat.copy(tq); L.scl.copy(ts); L.placed = true; L.odd = 0; }
+        else if (isGlitch(L, tp, tq, ts) && ++L.odd < 8) {
+          // Sudden size/angle jump = bad camera reading (common at low angles). Ignore it unless it persists ~1/4 s.
+        } else {
+          if (!isGlitch(L, tp, tq, ts)) L.odd = 0;
           // Adaptive: big/fast card movement → follow almost instantly (stays stuck); tiny jitter → heavy smoothing (no shake).
           const jump = tp.distanceTo(L.pos) / Math.max(ts.x, 1e-6);
           const turn = L.quat.angleTo(tq);
