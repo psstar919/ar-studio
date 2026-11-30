@@ -109,34 +109,69 @@ async function startImage() {
   let src = S.target.mind;
   if (src.startsWith('data:')) src = URL.createObjectURL(await (await fetch(src)).blob());
   const container = document.createElement('div'); container.id = 'container'; document.body.prepend(container);
-  const mindar = new MindARThree({ container, imageTargetSrc: src, uiScanning: 'no', uiLoading: 'no', filterMinCF: 0.0001, filterBeta: 0.001 });
+  // Light raw filtering (low lag) + tolerate a few missed frames; our own lock-on smoothing does the rest.
+  const mindar = new MindARThree({ container, imageTargetSrc: src, uiScanning: 'no', uiLoading: 'no',
+    filterMinCF: 0.001, filterBeta: 10, missTolerance: 10, warmupTolerance: 2, maxTrack: 1 });
   const { renderer, scene, camera } = mindar;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
   scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.5));
 
+  // Size: ?size=0.6 in the link, or "size" in the scene file. 1 = as designed in the Editor.
+  const SIZE = parseFloat(P.get('size') || S.target?.size || S.size || '1') || 1;
+  const HOLD_MS = 1500; // keep content on screen this long after the card is briefly lost
+
   const objs = S.objects.filter((o) => !o.htmlOnly);
   const anchorIds = [...new Set(objs.map((o) => o.anchor || 0))];
-  const all = [];
+  const all = [], locks = [];
   for (const ai of anchorIds) {
     const anchor = mindar.addAnchor(ai);
-    const group = new THREE.Group(); group.visible = false; anchor.group.add(group);
-    const items = await buildScene({ objects: objs.filter((o) => (o.anchor || 0) === ai) }, group);
+    // Content lives in a "follower" that chases the card's pose smoothly, instead of jumping with every raw frame.
+    const follower = new THREE.Group(); follower.visible = false; scene.add(follower);
+    const inner = new THREE.Group(); inner.scale.setScalar(SIZE); follower.add(inner);
+    const items = await buildScene({ objects: objs.filter((o) => (o.anchor || 0) === ai) }, inner);
     all.push(...items);
-    anchor.onTargetFound = () => { hint(''); group.visible = true; play(items); track('target_found', { anchor: ai }); };
-    anchor.onTargetLost = () => { group.visible = false; stop(items); hint('Point the camera at the picture'); };
+    const L = { anchor, follower, items, tracking: false, lostAt: 0, placed: false,
+      pos: new THREE.Vector3(), quat: new THREE.Quaternion(), scl: new THREE.Vector3() };
+    locks.push(L);
+    anchor.onTargetFound = () => { hint(''); L.tracking = true; if (!follower.visible) { L.placed = false; play(items); } follower.visible = true; track('target_found', { anchor: ai }); };
+    anchor.onTargetLost = () => { L.tracking = false; L.lostAt = performance.now(); };
   }
+  const shown = (o) => { for (; o; o = o.parent) if (!o.visible) return false; return true; };
   addButtons(S.objects);
   container.addEventListener('click', (e) => {
     const r = container.getBoundingClientRect();
-    const u = tapped(all.filter((i) => i.root.parent.visible), camera, ((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    const u = tapped(all.filter((i) => shown(i.root)), camera, ((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     if (u) openUrl(u);
   });
   msg('Starting camera…');
   await mindar.start();
   msg(''); hint('Point the camera at the picture'); track('ar_start');
+
+  const tp = new THREE.Vector3(), tq = new THREE.Quaternion(), ts = new THREE.Vector3();
   const clock = new THREE.Clock();
-  renderer.setAnimationLoop(() => { animate(all, Math.min(clock.getDelta(), 0.05)); renderer.render(scene, camera); });
+  renderer.setAnimationLoop(() => {
+    const dt = Math.min(clock.getDelta(), 0.05), now = performance.now();
+    for (const L of locks) {
+      if (L.tracking) {
+        L.anchor.group.updateMatrixWorld(true);
+        L.anchor.group.matrixWorld.decompose(tp, tq, ts);
+        if (!L.placed) { L.pos.copy(tp); L.quat.copy(tq); L.scl.copy(ts); L.placed = true; }
+        else {
+          // Adaptive: big/fast card movement → follow almost instantly (stays stuck); tiny jitter → heavy smoothing (no shake).
+          const jump = tp.distanceTo(L.pos) / Math.max(ts.x, 1e-6);
+          const turn = L.quat.angleTo(tq);
+          const k = 1 - Math.exp(-dt * (8 + 120 * Math.min(1, jump * 4 + turn * 2)));
+          L.pos.lerp(tp, k); L.quat.slerp(tq, k); L.scl.lerp(ts, k);
+        }
+      } else if (L.follower.visible && now - L.lostAt > HOLD_MS) {
+        L.follower.visible = false; stop(L.items);
+        if (!locks.some((x) => x.follower.visible)) hint('Point the camera at the picture');
+      }
+      L.follower.position.copy(L.pos); L.follower.quaternion.copy(L.quat); L.follower.scale.copy(L.scl);
+    }
+    animate(all, dt); renderer.render(scene, camera);
+  });
 }
 
 // =====================================================================
