@@ -134,7 +134,7 @@ async function startImage() {
     const L = { anchor, follower, items, tracking: false, lostAt: 0, placed: false,
       pos: new THREE.Vector3(), quat: new THREE.Quaternion(), scl: new THREE.Vector3() };
     locks.push(L);
-    anchor.onTargetFound = () => { hint(''); L.tracking = true; if (!follower.visible) { L.placed = false; play(items); } follower.visible = true; track('target_found', { anchor: ai }); };
+    anchor.onTargetFound = () => { L.tracking = true; if (!follower.visible) { L.placed = false; L.confirm = 0; } };
     anchor.onTargetLost = () => { L.tracking = false; L.lostAt = performance.now(); };
   }
   const shown = (o) => { for (; o; o = o.parent) if (!o.visible) return false; return true; };
@@ -149,9 +149,9 @@ async function startImage() {
   msg(''); hint('Point the camera at the picture'); track('ar_start');
 
   const tp = new THREE.Vector3(), tq = new THREE.Quaternion(), ts = new THREE.Vector3();
-  const isGlitch = (L, p, q, sc) => {
+  const isGlitch = (L, p, q, sc, f = 1) => {
     const r = sc.x / Math.max(L.scl.x, 1e-6);
-    return r > 1.3 || r < 0.77 || L.quat.angleTo(q) > 0.6 || p.distanceTo(L.pos) > 0.6 * L.scl.x;
+    return r > 1 + 0.3 * f || r < 1 / (1 + 0.3 * f) || L.quat.angleTo(q) > 0.6 * f || p.distanceTo(L.pos) > 0.6 * f * L.scl.x;
   };
   const clock = new THREE.Clock();
   renderer.setAnimationLoop(() => {
@@ -160,7 +160,12 @@ async function startImage() {
       if (L.tracking) {
         L.anchor.group.updateMatrixWorld(true);
         L.anchor.group.matrixWorld.decompose(tp, tq, ts);
-        if (!L.placed) { L.pos.copy(tp); L.quat.copy(tq); L.scl.copy(ts); L.placed = true; L.odd = 0; }
+        if (!L.placed) {
+          // (Re)acquiring: the first readings are often wrong (huge/zoomed content). Show only after 4 readings agree.
+          if (L.confirm && !isGlitch(L, tp, tq, ts, 0.5)) L.confirm++; else L.confirm = 1;
+          L.pos.copy(tp); L.quat.copy(tq); L.scl.copy(ts);
+          if (L.confirm >= 4) { L.placed = true; L.odd = 0; L.follower.visible = true; play(L.items); hint(''); track('target_found'); }
+        }
         else if (isGlitch(L, tp, tq, ts) && ++L.odd < 8) {
           // Sudden size/angle jump = bad camera reading (common at low angles). Ignore it unless it persists ~1/4 s.
         } else {
