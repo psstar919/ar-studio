@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Object AR</title>
+<style>
+  :root { --accent:#c9a24b; --ink:#fff; }
+  * { box-sizing:border-box; min-width:0; }
+  html,body { margin:0; height:100%; background:#000; color:var(--ink); font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; overflow:hidden; }
+  #stage { position:fixed; inset:0; }
+  #stage video, #stage canvas { position:absolute; inset:0; width:100%; height:100%; }
+  #stage video { object-fit:cover; }
+  #stage video.mirror { transform:scaleX(-1); }
+  #guide { position:absolute; border:3px dashed rgba(255,255,255,.7); border-radius:50%; pointer-events:none; transition:border-color .2s, opacity .3s; }
+  #guide.ok { border-color:var(--accent); border-style:solid; }
+  #guide.off { opacity:0; }
+  #top { position:fixed; top:calc(env(safe-area-inset-top) + 10px); left:10px; right:10px; z-index:5; display:flex; justify-content:space-between; gap:8px; align-items:center; }
+  .chip { min-height:44px; min-width:44px; padding:0 14px; border:0; border-radius:999px; background:rgba(0,0,0,.5); color:#fff; font:600 14px system-ui; backdrop-filter:blur(8px); cursor:pointer; }
+  #status { position:fixed; top:calc(env(safe-area-inset-top) + 64px); left:50%; transform:translateX(-50%); z-index:5; background:rgba(0,0,0,.55); padding:6px 14px; border-radius:999px; font-size:14px; white-space:nowrap; max-width:94vw; overflow:hidden; text-overflow:ellipsis; }
+  #msg { position:fixed; inset:0; z-index:30; display:grid; place-items:center; background:rgba(0,0,0,.75); text-align:center; padding:24px; }
+  #msg[hidden], #sheet[hidden], #rec[hidden] { display:none; }
+  #sheet { position:fixed; left:0; right:0; bottom:0; z-index:10; max-height:52vh; overflow:auto; background:rgba(16,16,30,.94); backdrop-filter:blur(10px); border-radius:20px 20px 0 0; padding:14px 14px calc(env(safe-area-inset-bottom) + 14px); }
+  #sheet h2 { margin:0 0 4px; font-size:17px; }
+  .note { color:#b5b5d0; font-size:13px; margin:4px 0 10px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .btn { min-height:44px; padding:0 14px; border-radius:12px; border:1px solid #33335a; background:#22223f; color:#fff; font:600 14px system-ui; cursor:pointer; display:inline-flex; align-items:center; text-decoration:none; }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#1a1205; }
+  .item { border:1px solid #2e2e50; border-radius:14px; padding:10px; margin:8px 0; }
+  .item input[type=text] { width:100%; min-height:40px; font-size:16px; background:#0f0f1d; color:#fff; border:1px solid #33335a; border-radius:8px; padding:6px 8px; margin-bottom:8px; }
+  .item select { min-height:40px; font-size:14px; background:#0f0f1d; color:#fff; border:1px solid #33335a; border-radius:8px; padding:6px; max-width:100%; }
+  .count { color:#b5b5d0; font-size:13px; }
+  #rec { position:fixed; inset:0; z-index:20; display:grid; place-items:center; pointer-events:none; }
+  #rec div { background:rgba(0,0,0,.6); padding:16px 22px; border-radius:16px; text-align:center; font-size:18px; font-weight:700; }
+  #bar { position:fixed; left:0; right:0; bottom:calc(env(safe-area-inset-bottom) + 18px); z-index:6; display:flex; justify-content:center; gap:10px; }
+  :focus-visible { outline:3px solid #ffd36b; outline-offset:2px; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="video" playsinline muted autoplay></video>
+  <canvas id="gl"></canvas>
+  <div id="guide"></div>
+</div>
+<div id="top">
+  <a class="chip" id="home" href="index.html" style="display:inline-flex;align-items:center;text-decoration:none">← Studio</a>
+  <button class="chip" id="flip">Flip camera</button>
+</div>
+<div id="status">Loading…</div>
+<div id="rec" hidden><div id="recText"></div></div>
+<div id="bar"></div>
+
+<section id="sheet" hidden>
+  <h2>Teach your objects</h2>
+  <p class="note">For each bangle: tap <b>Record</b> and slowly turn it inside the circle for 4 seconds. Do it 2–3 times in different light. Then record the <b>background</b> once, showing only your hand or table without the bangle.</p>
+  <div id="items"></div>
+  <div class="row" style="margin-top:8px">
+    <button class="btn" id="addItem">+ Add object</button>
+    <button class="btn" id="recBg">Record background (<span id="bgCount">0</span>)</button>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button class="btn primary" id="test">Test now</button>
+    <button class="btn" id="export">Download file</button>
+    <label class="btn" for="importFile">Open file</label>
+    <input type="file" id="importFile" accept=".json" hidden>
+  </div>
+  <p class="note">To publish: upload the downloaded file to the <b>assets</b> folder, then share <span id="pubLink" style="word-break:break-all"></span></p>
+</section>
+<div id="msg">Loading…</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+/*
+  Object AR — recognise a real object (bangle, ring box, product) and play its animation.
+  How: MediaPipe image embeddings (a "fingerprint" of what the camera sees) compared with
+  fingerprints you recorded. If the bangle is worn, hand tracking puts the animation on the wrist.
+  Links:
+    object.html                    → teach mode (record, test, download file)
+    object.html?s=assets/x.json    → published viewer for customers
+*/
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { FilesetResolver, ImageEmbedder, HandLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
+import { buildScene, play, stop, animate, tapped, loadSceneFile, uid, fileToDataURI } from './lib/scene.js';
+import { listProjects } from './lib/store.js';
+
+const P = new URLSearchParams(location.search);
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const msg = (t) => { $('msg').hidden = !t; $('msg').textContent = t || ''; };
+const status = (t) => { $('status').textContent = t; };
+const VIEW = !!P.get('s');
+
+// ---------- fingerprints stored compactly (Float32 → base64) ----------
+const enc = (f) => btoa(String.fromCharCode(...new Uint8Array(new Float32Array(f).buffer)));
+const dec = (b) => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return new Float32Array(u.buffer); };
+
+// ---------- data ----------
+const DEFAULT_ANIM = () => ([
+  { id: uid(), type: 'shape', name: 'Halo', shape: 'ring', spin: true, p: [0, 0.15, 0], r: [Math.PI / 2.4, 0, 0], s: [2.2, 2.2, 2.2] },
+  { id: uid(), type: 'shape', name: 'Gem', shape: 'gem', color: '#ff6fa8', hover: true, spin: true, p: [0, 0.85, 0], s: [0.3, 0.3, 0.3] },
+]);
+let lib = { v: 1, background: [], items: [] };
+const LS = 'object-ar-lib';
+function saveLocal() { try { localStorage.setItem(LS, JSON.stringify(lib)); } catch { status('Storage full: download the file to keep your work'); } }
+if (VIEW) {
+  try { lib = await loadSceneFile(P.get('s')); } catch (e) { msg('Could not load ' + P.get('s')); throw e; }
+} else {
+  try { lib = JSON.parse(localStorage.getItem(LS)) || lib; } catch {}
+}
+const toVec = () => { for (const it of lib.items) it._v = it.samples.map(dec); lib._bg = lib.background.map(dec); };
+toVec();
+
+// ---------- camera ----------
+const video = $('video');
+let facing = 'environment', stream;
+async function startCamera() {
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+  video.srcObject = stream; await video.play();
+  video.classList.toggle('mirror', facing === 'user'); resize();
+}
+$('flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; startCamera(); };
+
+// ---------- three.js overlay (pixel units) ----------
+const canvas = $('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.outputColorSpace = THREE.SRGBColorSpace;
+const scene = new THREE.Scene();
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.4));
+const camera = new THREE.OrthographicCamera(0, 1, 0, -1, -10000, 10000);
+const anchor = new THREE.Group(); anchor.visible = false; scene.add(anchor);
+
+// gold dust that rises out of the object
+const N = 140, dust = new Float32Array(N * 3), life = new Float32Array(N);
+const dustGeo = new THREE.BufferGeometry(); dustGeo.setAttribute('position', new THREE.BufferAttribute(dust, 3));
+const dustPts = new THREE.Points(dustGeo, new THREE.PointsMaterial({ color: 0xffd36b, size: 0.05, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending }));
+anchor.add(dustPts);
+const respawn = (i) => { const a = Math.random() * Math.PI * 2; dust[i * 3] = Math.cos(a) * 0.5; dust[i * 3 + 1] = (Math.random() - 0.5) * 0.15; dust[i * 3 + 2] = Math.sin(a) * 0.5; life[i] = Math.random(); };
+for (let i = 0; i < N; i++) respawn(i);
+
+let W = 1, H = 1, s = 1, ox = 0, oy = 0, guide = { x: 0, y: 0, r: 100 };
+function resize() {
+  W = innerWidth; H = innerHeight; renderer.setSize(W, H, false);
+  camera.right = W; camera.bottom = -H; camera.updateProjectionMatrix();
+  const vw = video.videoWidth || 1280, vh = video.videoHeight || 720;
+  s = Math.max(W / vw, H / vh); ox = (vw * s - W) / 2; oy = (vh * s - H) / 2;
+  const r = Math.min(W, H) * 0.3;
+  guide = { x: W / 2, y: VIEW ? H * 0.5 : H * 0.3, r };
+  Object.assign($('guide').style, { left: guide.x - r + 'px', top: guide.y - r + 'px', width: r * 2 + 'px', height: r * 2 + 'px' });
+}
+addEventListener('resize', resize);
+const mirror = () => facing === 'user';
+// screen px ↔ video px
+const toVideo = (x, y) => ({ x: ((mirror() ? W - x : x) + ox) / s, y: (y + oy) / s });
+const lmToScreen = (p) => { let x = p.x * video.videoWidth * s - ox; if (mirror()) x = W - x; return new THREE.Vector3(x, -(p.y * video.videoHeight * s - oy), 0); };
+
+// ---------- AI models ----------
+msg('Loading AI models…');
+const vision = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+const embedder = await ImageEmbedder.createFromOptions(vision, {
+  baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/image_embedder/mobilenet_v3_small/float32/1/mobilenet_v3_small.tflite' },
+  runningMode: 'IMAGE', l2Normalize: true, quantize: false,
+});
+const hands = await HandLandmarker.createFromOptions(vision, {
+  baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: 'GPU' },
+  runningMode: 'VIDEO', numHands: 1,
+});
+
+// crop the region we care about (circle, or around the wrist) and fingerprint it
+const crop = document.createElement('canvas'); crop.width = crop.height = 224;
+const cg = crop.getContext('2d', { willReadFrequently: true });
+function fingerprint(cx, cy, r) {
+  const a = toVideo(cx - r, cy - r), b = toVideo(cx + r, cy + r);
+  const x0 = Math.min(a.x, b.x), y0 = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
+  cg.drawImage(video, x0, y0, w, h, 0, 0, 224, 224);
+  return embedder.embed(crop).embeddings[0].floatEmbedding;
+}
+function cos(a, b) { let d = 0; for (let i = 0; i < a.length; i++) d += a[i] * b[i]; return d; } // vectors are normalised
+const topMean = (vecs, f, k = 3) => { if (!vecs?.length) return 0; const sc = vecs.map((v) => cos(v, f)).sort((x, y) => y - x); return sc.slice(0, k).reduce((p, c) => p + c, 0) / Math.min(k, sc.length); };
+
+// ---------- teach UI ----------
+let projects = [];
+try { projects = await listProjects(); } catch {}
+function renderSheet() {
+  if (VIEW) return;
+  $('sheet').hidden = false;
+  $('bgCount').textContent = lib.background.length;
+  $('pubLink').textContent = new URL('object.html?s=assets/objects.json', location.href).href;
+  $('items').innerHTML = lib.items.length ? lib.items.map((it, i) => `
+    <div class="item">
+      <input type="text" data-name="${i}" value="${esc(it.name)}" aria-label="Object name">
+      <div class="row">
+        <button class="btn primary" data-rec="${i}">Record</button>
+        <span class="count">${it.samples.length} views</span>
+        <select data-anim="${i}" aria-label="Animation">
+          <option value="default" ${it.anim === 'default' ? 'selected' : ''}>Gold halo + sparkle</option>
+          <option value="file" ${it.anim === 'file' ? 'selected' : ''}>My 3D file (.glb)…</option>
+          ${projects.map((p) => `<option value="p:${esc(p.id)}" ${it.anim === 'p:' + p.id ? 'selected' : ''}>Project: ${esc(p.scene.name)}</option>`).join('')}
+        </select>
+        <button class="btn" data-del="${i}">Delete</button>
+      </div>
+      <input type="text" data-url="${i}" value="${esc(it.url || '')}" placeholder="Buy link (optional) https://…" style="margin:8px 0 0">
+    </div>`).join('') : '<p class="note">No objects yet. Tap “+ Add object”.</p>';
+  document.querySelectorAll('[data-name]').forEach((el) => el.oninput = () => { lib.items[+el.dataset.name].name = el.value; saveLocal(); });
+  document.querySelectorAll('[data-url]').forEach((el) => el.onchange = () => { lib.items[+el.dataset.url].url = el.value.trim(); saveLocal(); });
+  document.querySelectorAll('[data-rec]').forEach((el) => el.onclick = () => record(lib.items[+el.dataset.rec]));
+  document.querySelectorAll('[data-del]').forEach((el) => el.onclick = () => {
+    if (!el.dataset.sure) { el.dataset.sure = 1; el.textContent = 'Tap again'; return; }
+    lib.items.splice(+el.dataset.del, 1); saveLocal(); renderSheet();
+  });
+  document.querySelectorAll('[data-anim]').forEach((el) => el.onchange = async () => {
+    const it = lib.items[+el.dataset.anim];
+    if (el.value === 'file') {
+      const f = await pickFile('.glb,.gltf'); if (!f) { el.value = it.anim; return; }
+      it.anim = 'file';
+      it.objects = [{ id: uid(), type: 'model', name: f.name, src: await fileToDataURI(f), hover: true, autoplay: true, p: [0, 0.75, 0], s: [1.2, 1.2, 1.2] }];
+    } else if (el.value.startsWith('p:')) {
+      const pr = projects.find((p) => 'p:' + p.id === el.value);
+      it.anim = el.value; it.objects = structuredClone(pr.scene.objects);
+    } else { it.anim = 'default'; it.objects = DEFAULT_ANIM(); }
+    saveLocal(); status('Animation set for ' + it.name);
+  });
+}
+const pickFile = (accept) => new Promise((res) => { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.onchange = () => res(i.files[0]); i.click(); });
+
+$('addItem').onclick = () => {
+  lib.items.push({ id: uid(), name: 'Bangle ' + (lib.items.length + 1), samples: [], _v: [], anim: 'default', objects: DEFAULT_ANIM() });
+  saveLocal(); renderSheet();
+};
+$('recBg').onclick = () => record(null);
+
+// record ~36 views over 4 seconds while the user turns the object
+let recording = false;
+async function record(item) {
+  if (recording) return; recording = true; testing = false; hideAnim();
+  $('rec').hidden = false;
+  for (let c = 3; c > 0; c--) { $('recText').textContent = (item ? 'Hold ' + item.name + ' in the circle… ' : 'Show the background only… ') + c; await new Promise((r) => setTimeout(r, 700)); }
+  const got = [];
+  const t0 = performance.now();
+  while (performance.now() - t0 < 4000) {
+    $('recText').textContent = (item ? 'Slowly turn it… ' : 'Move around… ') + Math.round((performance.now() - t0) / 40) + '%';
+    got.push(fingerprint(guide.x, guide.y, guide.r));
+    await new Promise((r) => setTimeout(r, 110));
+  }
+  const keep = 120; // cap per object so the file stays small
+  if (item) { item.samples = [...item.samples, ...got.map(enc)].slice(-keep); }
+  else { lib.background = [...lib.background, ...got.map(enc)].slice(-keep); }
+  toVec(); saveLocal(); $('rec').hidden = true; recording = false; renderSheet();
+  status(item ? `Recorded ${got.length} views of ${item.name}` : 'Background recorded');
+}
+
+$('export').onclick = () => {
+  const out = JSON.stringify({ v: 1, background: lib.background, items: lib.items.map(({ _v, ...rest }) => rest) });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([out], { type: 'application/json' })); a.download = 'objects.json'; a.click();
+};
+$('importFile').onchange = async () => {
+  try { lib = JSON.parse(await $('importFile').files[0].text()); toVec(); saveLocal(); renderSheet(); status('File opened'); }
+  catch { status('That is not an objects file'); }
+};
+let testing = false;
+$('test').onclick = () => {
+  testing = !testing; $('test').textContent = testing ? 'Stop test' : 'Test now';
+  $('sheet').style.maxHeight = testing ? '18vh' : '52vh';
+  if (!testing) hideAnim();
+};
+
+// ---------- recognition + animation ----------
+let current = null, items3d = [], hits = 0, misses = 0, candidate = null, smoothPos = null, smoothSize = 0;
+async function showAnim(item) {
+  hideAnim();
+  current = item;
+  items3d = await buildScene({ objects: item.objects || DEFAULT_ANIM() }, anchor);
+  anchor.visible = true; play(items3d);
+  $('bar').innerHTML = '';
+  if (item.url) { const a = document.createElement('a'); a.className = 'btn primary'; a.href = item.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Buy ' + item.name; $('bar').appendChild(a); }
+}
+function hideAnim() {
+  stop(items3d); for (const it of items3d) anchor.remove(it.root);
+  items3d = []; current = null; anchor.visible = false; $('bar').innerHTML = ''; smoothPos = null;
+}
+
+function recognise(region) {
+  const ready = lib.items.filter((i) => i._v?.length);
+  if (!ready.length) return null;
+  const f = fingerprint(region.x, region.y, region.r);
+  const bg = topMean(lib._bg, f);
+  const scored = ready.map((it) => ({ it, sc: topMean(it._v, f) })).sort((a, b) => b.sc - a.sc);
+  const best = scored[0], second = scored[1]?.sc ?? 0;
+  const ok = best.sc > 0.72 && best.sc - bg > 0.035 && best.sc - second > 0.02;
+  if (!VIEW) status(`${best.it.name} ${(best.sc * 100) | 0}% · background ${(bg * 100) | 0}%${ok ? ' ✓' : ''}`);
+  return ok ? best.it : null;
+}
+
+let lastRec = 0, lastT = -1;
+const clock = new THREE.Clock();
+function loop() {
+  requestAnimationFrame(loop);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const active = VIEW || testing;
+  if (active && !recording && video.readyState >= 2 && video.currentTime !== lastT) {
+    lastT = video.currentTime;
+    // 1) is a hand there? then the object is probably worn → follow the wrist
+    const h = hands.detectForVideo(video, performance.now()).landmarks?.[0];
+    let region, place;
+    if (h) {
+      const wrist = lmToScreen(h[0]), mid = lmToScreen(h[9]);
+      const handW = lmToScreen(h[5]).distanceTo(lmToScreen(h[17]));
+      // the bangle sits a little below the wrist point, away from the fingers
+      const away = wrist.clone().sub(mid).normalize();
+      const at = wrist.clone().addScaledVector(away, handW * 0.35);
+      region = { x: at.x, y: -at.y, r: handW * 0.9 };
+      place = { pos: at, size: handW * 1.1 };
+      $('guide').classList.add('off');
+    } else {
+      $('guide').classList.remove('off');
+      region = guide;
+      place = { pos: new THREE.Vector3(guide.x, -guide.y, 0), size: guide.r * 1.6 };
+    }
+    // 2) recognise ~7 times a second
+    if (performance.now() - lastRec > 140) {
+      lastRec = performance.now();
+      const it = recognise(region);
+      if (it && (it === candidate)) hits++; else { candidate = it; hits = it ? 1 : 0; }
+      if (it) misses = 0; else misses++;
+      if (candidate && hits >= 3 && current !== candidate) showAnim(candidate);
+      if (current && misses >= 8) { hideAnim(); if (VIEW) status('Show the bangle inside the circle'); }
+      $('guide').classList.toggle('ok', !!current);
+      if (VIEW && current) status(current.name);
+    }
+    // 3) place the animation (smoothed so it doesn't shake)
+    if (current) {
+      if (!smoothPos) { smoothPos = place.pos.clone(); smoothSize = place.size; }
+      smoothPos.lerp(place.pos, 0.35); smoothSize += (place.size - smoothSize) * 0.35;
+      anchor.position.copy(smoothPos); anchor.scale.setScalar(smoothSize);
+    }
+  }
+  // gold dust
+  if (anchor.visible) {
+    for (let i = 0; i < N; i++) { life[i] += dt * 0.6; dust[i * 3 + 1] += dt * 0.5; if (life[i] > 1) respawn(i); }
+    dustGeo.attributes.position.needsUpdate = true;
+  }
+  animate(items3d, dt);
+  renderer.render(scene, camera);
+}
+$('stage').addEventListener('click', (e) => { const u = tapped(items3d, camera, (e.clientX / W) * 2 - 1, -(e.clientY / H) * 2 + 1); if (u) location.href = u; });
+
+// ---------- start ----------
+try {
+  if (!window.isSecureContext) throw new Error('https');
+  await startCamera();
+  msg('');
+  if (VIEW) { $('home').hidden = true; status(lib.items.length ? 'Show the bangle inside the circle' : 'No objects in this file'); }
+  else { renderSheet(); status(lib.items.length ? 'Tap Test now, or record more views' : 'Tap “+ Add object” to start'); }
+  loop();
+} catch (e) {
+  console.error(e);
+  msg('Camera could not start. Allow camera access and open this page over https in Chrome (Android) or Safari (iPhone).');
+}
+</script>
+</body>
+</html>
