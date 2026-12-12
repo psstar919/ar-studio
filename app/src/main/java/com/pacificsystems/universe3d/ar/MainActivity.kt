@@ -25,6 +25,9 @@ import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame
 import com.google.ar.core.HitResult
 import com.google.ar.core.Plane
+import com.google.ar.core.DepthPoint
+import com.google.ar.core.Point
+import com.google.ar.core.Pose
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.NotYetAvailableException
 import io.github.sceneview.ar.ARSceneView
@@ -133,7 +136,8 @@ class MainActivity : AppCompatActivity() {
         }
         if (pendingCenterPlace && tracking) {
             pendingCenterPlace = false
-            hitPlane(frame, sceneView.width / 2f, sceneView.height / 2f)?.let { place(it) }
+            val h = hitPlane(frame, sceneView.width / 2f, sceneView.height / 2f)
+            if (h != null || nextItem.onWall) place(h)
         }
 
         // feed the hand tracker the same camera image ARCore uses
@@ -153,11 +157,61 @@ class MainActivity : AppCompatActivity() {
         h.axisY = PointF(out[4] - out[0], out[5] - out[1])
     }
 
-    private fun hitPlane(frame: Frame, x: Float, y: Float): HitResult? =
-        frame.hitTest(x, y).firstOrNull { hit ->
-            val p = hit.trackable
-            p is Plane && p.trackingState == TrackingState.TRACKING && p.isPoseInPolygon(hit.hitPose)
-        }
+    /** Surface normal of a hit (pose Y axis). */
+    private fun normalOf(hit: HitResult): FloatArray = hit.hitPose.yAxis
+
+    private fun isWallHit(hit: HitResult) = kotlin.math.abs(normalOf(hit)[1]) < 0.5f
+    private fun isFloorHit(hit: HitResult) = normalOf(hit)[1] > 0.7f
+
+    /**
+     * Finds a real surface under the screen point. Uses detected planes first, then depth hits,
+     * which also work on plain white walls that have no texture for plane detection.
+     */
+    private fun hitSurface(frame: Frame, x: Float, y: Float, wall: Boolean): HitResult? {
+        val hits = frame.hitTest(x, y)
+        val ok = { h: HitResult -> if (wall) isWallHit(h) else isFloorHit(h) }
+        hits.firstOrNull { h -> val t = h.trackable
+            t is Plane && t.trackingState == TrackingState.TRACKING && t.isPoseInPolygon(h.hitPose) && ok(h) }?.let { return it }
+        hits.firstOrNull { h -> val t = h.trackable
+            (t is DepthPoint || (t is Point && t.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL)) && ok(h) }?.let { return it }
+        // a plane hit just outside its polygon edge is still fine (walls are often only partly detected)
+        return hits.firstOrNull { h -> val t = h.trackable
+            t is Plane && t.trackingState == TrackingState.TRACKING && ok(h) }
+    }
+
+    private fun hitPlane(frame: Frame, x: Float, y: Float): HitResult? = hitSurface(frame, x, y, nextItem.onWall)
+
+    /** Pose whose Z axis = wall normal and Y axis = world up, so screens stand upright. */
+    private fun uprightPose(position: FloatArray, normalIn: FloatArray): Pose {
+        var nx = normalIn[0]; var nz = normalIn[2]
+        val len = kotlin.math.sqrt(nx * nx + nz * nz).coerceAtLeast(1e-4f); nx /= len; nz /= len
+        // basis: X = up x Z, Y = up, Z = n (horizontal)
+        val zx = nx; val zy = 0f; val zz = nz
+        val xx = zz; val xy = 0f; val xz = -zx     // (0,1,0) x (zx,0,zz) = (zz, 0, -zx)
+        val q = quatFromBasis(xx, xy, xz, 0f, 1f, 0f, zx, zy, zz)
+        return Pose(position, q)
+    }
+
+    private fun quatFromBasis(m00: Float, m10: Float, m20: Float, m01: Float, m11: Float, m21: Float, m02: Float, m12: Float, m22: Float): FloatArray {
+        // columns are the basis vectors X, Y, Z
+        val tr = m00 + m11 + m22
+        return if (tr > 0) { val s = kotlin.math.sqrt(tr + 1f) * 2f
+            floatArrayOf((m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25f * s)
+        } else if (m00 > m11 && m00 > m22) { val s = kotlin.math.sqrt(1f + m00 - m11 - m22) * 2f
+            floatArrayOf(0.25f * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s)
+        } else if (m11 > m22) { val s = kotlin.math.sqrt(1f + m11 - m00 - m22) * 2f
+            floatArrayOf((m01 + m10) / s, 0.25f * s, (m12 + m21) / s, (m02 - m20) / s)
+        } else { val s = kotlin.math.sqrt(1f + m22 - m00 - m11) * 2f
+            floatArrayOf((m02 + m20) / s, (m12 + m21) / s, 0.25f * s, (m10 - m01) / s) }
+    }
+
+    /** No wall found: float the screen upright 1.5 m in front of the camera, facing the user. */
+    private fun floatingScreenPose(frame: Frame): Pose {
+        val cam = frame.camera.pose
+        val f = cam.zAxis   // camera looks along -Z
+        val pos = floatArrayOf(cam.tx() - f[0] * 1.5f, cam.ty() - f[1] * 1.5f, cam.tz() - f[2] * 1.5f)
+        return uprightPose(pos, floatArrayOf(f[0], 0f, f[2]))
+    }
 
     // ---------------------------------------------------------------- touch
 
@@ -168,7 +222,8 @@ class MainActivity : AppCompatActivity() {
         if (hitPlaced != null) { select(hitPlaced); return }
         val frame = lastFrame ?: return
         if (frame.camera.trackingState != TrackingState.TRACKING) return
-        hitPlane(frame, e.x, e.y)?.let { place(it) }
+        val h = hitPlane(frame, e.x, e.y)
+        if (h != null || nextItem.onWall) place(h)
     }
 
     private fun isInside(n: Node, root: Node): Boolean {
@@ -179,13 +234,16 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- placing
 
-    private fun place(hit: HitResult) {
-        val plane = hit.trackable as? Plane ?: return
-        val vertical = plane.type == Plane.Type.VERTICAL
-        if (nextItem.onWall != vertical) {
-            toast(if (nextItem.onWall) "Video goes on a WALL" else "Place this on a table or floor"); return
+    private fun place(hit: HitResult?) {
+        val frame = lastFrame ?: return
+        val session = sceneView.session ?: return
+        val anchor: Anchor = when {
+            nextItem.onWall && hit != null && isWallHit(hit) ->
+                session.createAnchor(uprightPose(hit.hitPose.translation, normalOf(hit)))
+            nextItem.onWall -> { toast("No wall found here, placing the screen in front of you"); session.createAnchor(floatingScreenPose(frame)) }
+            hit != null && isFloorHit(hit) -> hit.createAnchor()
+            else -> { toast("Point at a table or floor"); return }
         }
-        val anchor = hit.createAnchor()
         val anchorNode = AnchorNode(sceneView.engine, anchor)
         sceneView.addChildNode(anchorNode)
 
@@ -226,11 +284,12 @@ class MainActivity : AppCompatActivity() {
             setOnErrorListener { _, what, _ -> Log.w(TAG, "video error $what"); true }
             prepareAsync()
         }
-        // Wall plane: anchor "up" (Y) is the wall normal, so a plane with normal Y lies flat on the wall.
+        // Anchor Z axis = wall normal, Y = world up, so the screen stands upright, flat on the wall.
         val video = PlaneNode(
             engine = sceneView.engine,
             size = Size(0.8f, 0.45f),
-            center = Position(y = 0.004f),         // 4 mm off the wall
+            center = Position(z = 0.004f),         // 4 mm off the wall
+            normal = io.github.sceneview.math.Direction(z = 1f),
             materialInstance = material
         )
         anchorNode.addChildNode(video)
@@ -309,7 +368,7 @@ class MainActivity : AppCompatActivity() {
                 if (started) grabbing = pickNearest(pinchPoint.x, pinchPoint.y, 220f)?.also { select(it) }
                 grabbing?.let { g ->
                     val frame = lastFrame ?: return@let
-                    hitPlane(frame, pinchPoint.x, pinchPoint.y)?.let { hit ->
+                    hitSurface(frame, pinchPoint.x, pinchPoint.y, g.item.onWall)?.let { hit ->
                         lastGrabHit = hit
                         val hp = hit.hitPose
                         g.content.worldPosition = Position(hp.tx(), hp.ty(), hp.tz())
@@ -325,14 +384,13 @@ class MainActivity : AppCompatActivity() {
         grabbing = null
         val hit = lastGrabHit ?: return
         lastGrabHit = null
-        val plane = hit.trackable as? Plane ?: return
-        if ((plane.type == Plane.Type.VERTICAL) != g.item.onWall) return
+        val session = sceneView.session ?: return
         val rot = g.content.worldRotation
         val old: Anchor = g.anchorNode.anchor
-        g.anchorNode.anchor = hit.createAnchor()
+        g.anchorNode.anchor = if (g.item.onWall) session.createAnchor(uprightPose(hit.hitPose.translation, normalOf(hit))) else hit.createAnchor()
         old.detach()
         g.content.position = Position()
-        g.content.worldRotation = rot
+        if (!g.item.onWall) g.content.worldRotation = rot
     }
 
     // ---------------------------------------------------------------- menu actions
