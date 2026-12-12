@@ -37,8 +37,11 @@ import io.github.sceneview.math.Rotation
 import io.github.sceneview.math.Scale
 import io.github.sceneview.node.ModelNode
 import io.github.sceneview.node.Node
-import android.graphics.SurfaceTexture
-import android.view.Surface
+import android.graphics.ImageFormat
+import android.hardware.HardwareBuffer
+import android.media.ImageReader
+import android.os.Handler
+import android.os.Looper
 import com.google.android.filament.Stream
 import io.github.sceneview.material.setExternalTexture
 import io.github.sceneview.math.Size
@@ -138,7 +141,6 @@ class MainActivity : AppCompatActivity() {
 
         onSessionUpdated = { _, frame -> onFrame(frame) }
 
-        setOnGestureListener(onSingleTapConfirmed = { e, node -> onTap(e, node) })
     }
 
     private fun onFrame(frame: Frame) {
@@ -259,7 +261,10 @@ class MainActivity : AppCompatActivity() {
             hit != null && isFloorHit(hit) -> hit.createAnchor()
             else -> { toast("Point at a table or floor"); return }
         }
-        val anchorNode = AnchorNode(sceneView.engine, anchor)
+        val anchorNode = AnchorNode(sceneView.engine, anchor).apply {
+            visibleTrackingStates = setOf(TrackingState.TRACKING, TrackingState.PAUSED)   // no blinking out
+            isEditable = false; isPositionEditable = false
+        }
         sceneView.addChildNode(anchorNode)
 
         val p = if (nextItem.id == Catalog.VIDEO) makeVideo(anchorNode) else makeModel(anchorNode, nextItem)
@@ -283,33 +288,46 @@ class MainActivity : AppCompatActivity() {
         return Placed(anchorNode, model, item)
     }
 
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
     private fun makeVideo(anchorNode: AnchorNode): Placed? = try {
-        // Video -> SurfaceTexture -> Filament stream -> external texture on a flat plane
-        val surfaceTexture = SurfaceTexture(0).apply { detachFromGLContext() }
-        val surface = Surface(surfaceTexture)
-        val stream = Stream.Builder().stream(surfaceTexture).build(sceneView.engine)
-        val texture = VideoTexture.Builder().stream(stream).build(sceneView.engine)
+        val w = 1280; val h = 720
+        val engine = sceneView.engine
+        val stream = Stream.Builder().width(w).height(h).build(engine)
+        val texture = VideoTexture.Builder().stream(stream).build(engine)
         val material = sceneView.materialLoader.createVideoInstance(texture).apply { setExternalTexture(texture) }
 
+        // GPU frame buffers from the video decoder, handed straight to Filament (no copies)
+        val reader = if (android.os.Build.VERSION.SDK_INT >= 29)
+            ImageReader.newInstance(w, h, ImageFormat.PRIVATE, 4, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
+        else ImageReader.newInstance(w, h, ImageFormat.PRIVATE, 4)
+        reader.setOnImageAvailableListener({ r ->
+            val img = try { r.acquireLatestImage() } catch (e: Exception) { null } ?: return@setOnImageAvailableListener
+            val hb = if (android.os.Build.VERSION.SDK_INT >= 28) img.hardwareBuffer else null
+            if (hb == null) { img.close(); return@setOnImageAvailableListener }
+            stream.setAcquiredImage(hb, mainHandler) { hb.close(); img.close() }
+        }, mainHandler)
+
         val player = MediaPlayer().apply {
-            setSurface(surface)
+            setSurface(reader.surface)
             setDataSource(Catalog.videoUrl); isLooping = true
             setOnPreparedListener { it.start() }
-            setOnErrorListener { _, what, _ -> Log.w(TAG, "video error $what"); true }
+            setOnErrorListener { _, what, extra -> Log.w(TAG, "video error $what/$extra"); runOnUiThread { toast("Video error $what") }; true }
             prepareAsync()
         }
-        // Anchor Z axis = wall normal, Y = world up, so the screen stands upright, flat on the wall.
+        // Anchor Z axis = wall normal, Y = world up: screen stands upright. 3 cm off the wall so
+        // depth noise on plain walls never hides it.
         val video = PlaneNode(
-            engine = sceneView.engine,
+            engine = engine,
             size = Size(0.8f, 0.45f),
-            center = Position(z = 0.004f),         // 4 mm off the wall
+            center = Position(z = 0.03f),
             normal = io.github.sceneview.math.Direction(z = 1f),
             materialInstance = material
         )
         anchorNode.addChildNode(video)
         Placed(anchorNode, video, Catalog.screens[0], player)
     } catch (e: Exception) {
-        Log.e(TAG, "video failed", e); toast("Video could not start"); null
+        Log.e(TAG, "video failed", e); toast("Video could not start: ${e.message}"); null
     }
 
     private fun select(p: Placed?) { selected = p }
@@ -380,15 +398,18 @@ class MainActivity : AppCompatActivity() {
     private var prevSpan = 0f
     private var prevAngle = 0f
 
+    private var downX = 0f; private var downY = 0f; private var downTime = 0L; private var multi = false
+
     private fun onTouchLayer(e: MotionEvent): Boolean {
-        if (menu.isOpen) return false
+        if (menu.isOpen || phoneMode) return false
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val p = pickNearest(e.x, e.y, 180f) ?: return false     // not on an object: let AR view handle tap-to-place
-                beginGrab(p); touchDragging = true; return true
+                downX = e.x; downY = e.y; downTime = e.eventTime; multi = false
+                pickNearest(e.x, e.y, 180f)?.let { beginGrab(it); touchDragging = true }
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
-                touchDragging = false
+                multi = true
+                if (touchDragging) { touchDragging = false; endGrab() }
                 prevSpan = span(e); prevAngle = angle(e)
             }
             MotionEvent.ACTION_MOVE -> {
@@ -399,9 +420,22 @@ class MainActivity : AppCompatActivity() {
                     prevSpan = sp; prevAngle = an
                 } else if (touchDragging) moveGrab(e.x, e.y)
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { touchDragging = false; endGrab() }
+            MotionEvent.ACTION_POINTER_UP -> if (e.pointerCount == 2) prevSpan = 0f
+            MotionEvent.ACTION_UP -> {
+                val moved = hypot(e.x - downX, e.y - downY) > 25f
+                if (touchDragging) { touchDragging = false; if (moved) endGrab() else { grabbing = null; lastGrabHit = null } }
+                else if (!multi && !moved && e.eventTime - downTime < 400) tapAt(e.x, e.y)
+            }
+            MotionEvent.ACTION_CANCEL -> { touchDragging = false; endGrab() }
         }
         return true
+    }
+
+    private fun tapAt(x: Float, y: Float) {
+        val frame = lastFrame ?: return
+        if (frame.camera.trackingState != TrackingState.TRACKING) return
+        val h = hitPlane(frame, x, y)
+        if (h != null || nextItem.onWall) place(h)
     }
 
     private fun span(e: MotionEvent) = hypot(e.getX(1) - e.getX(0), e.getY(1) - e.getY(0))
@@ -412,6 +446,10 @@ class MainActivity : AppCompatActivity() {
     private var palmSince = 0L
     private var palmStart = PointF()
     private var handPinching = false
+    private var grabTwist = 0f
+    private var scaleRefY = -1f
+
+    private object Mathf { fun deltaAngle(a: Float, b: Float): Float { var d = (b - a) % 360f; if (d > 180f) d -= 360f; if (d < -180f) d += 360f; return d } }
 
     private fun togglePhoneMode() {
         phoneMode = !phoneMode
@@ -447,19 +485,37 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Grab = thumb + index pinch, with hysteresis (start < 0.30, release > 0.50) so it never flickers.
+        val twist = Math.toDegrees(kotlin.math.atan2((pts[17].y - pts[5].y).toDouble(), (pts[17].x - pts[5].x).toDouble())).toFloat()
         if (!handPinching && pinchRatio < 0.30f) {
             val p = pickNearest(pinchPoint.x, pinchPoint.y, 320f)
-            if (p != null) { handPinching = true; beginGrab(p) }
+            if (p != null) { handPinching = true; beginGrab(p); grabTwist = twist }
         } else if (handPinching && pinchRatio > 0.50f) {
             handPinching = false; endGrab()
         }
-        if (handPinching) { moveGrab(pinchPoint.x, pinchPoint.y); palmSince = 0; return }
+        if (handPinching) {
+            moveGrab(pinchPoint.x, pinchPoint.y)
+            // turn your wrist while holding -> object turns with it
+            val dTwist = Mathf.deltaAngle(grabTwist, twist)
+            if (kotlin.math.abs(dTwist) > 2f) { rotateSelected(-dTwist); grabTwist = twist }
+            palmSince = 0; return
+        }
+
+        // Resize = thumb + middle finger pinch, move hand up (bigger) / down (smaller)
+        val midRatio = hypot(pts[4].x - pts[12].x, pts[4].y - pts[12].y) / palmSize
+        if (selected != null && midRatio < 0.28f && pinchRatio > 0.45f) {
+            if (scaleRefY < 0f) scaleRefY = pinchPoint.y
+            val dy = (scaleRefY - pts[12].y) / palmSize
+            if (kotlin.math.abs(dy) > 0.04f) { scaleSelected(1f + dy * 0.25f); scaleRefY = pts[12].y }
+            menu.handStatus = "Hand: resizing (move up / down)"
+            palmSince = 0; return
+        } else scaleRefY = -1f
 
         // Menu = open palm held still for 0.6 s (so reaching for things does not open it)
-        if (gesture == HandGesture.OPEN_PALM) {
+        val spread = hypot(pts[8].x - pts[20].x, pts[8].y - pts[20].y) / palmSize
+        if (gesture == HandGesture.OPEN_PALM && spread > 0.95f) {
             val now = android.os.SystemClock.uptimeMillis()
             if (palmSince == 0L || hypot(palm.x - palmStart.x, palm.y - palmStart.y) > palmSize * 0.6f) { palmSince = now; palmStart = palm }
-            else if (now - palmSince > 600) { palmSince = 0; menu.open(palm) }
+            else if (now - palmSince > 900) { palmSince = 0; menu.open(palm) }
         } else palmSince = 0
     }
 
