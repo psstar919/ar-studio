@@ -96,7 +96,7 @@ MATS = {
     "silver":  {"baseColorFactor": [0.96, 0.96, 0.97, 1], "metallicFactor": 1.0, "roughnessFactor": 0.1},
     "diamond": {"baseColorFactor": [0.95, 0.98, 1.0, 1], "metallicFactor": 0.5, "roughnessFactor": 0.02},
     "planet":  {"baseColorFactor": [0.25, 0.45, 0.85, 1], "metallicFactor": 0.0, "roughnessFactor": 0.6},
-    "ringmat": {"baseColorFactor": [0.85, 0.75, 0.55, 1], "metallicFactor": 0.3, "roughnessFactor": 0.4},
+    "ringmat": {"baseColorFactor": [0.75, 0.62, 0.42, 0.55], "metallicFactor": 0.2, "roughnessFactor": 0.5},
     "chrome":  {"baseColorFactor": [0.9, 0.9, 0.92, 1], "metallicFactor": 1.0, "roughnessFactor": 0.05},
     "neon":    {"baseColorFactor": [0.2, 0.9, 1.0, 1], "metallicFactor": 0.0, "roughnessFactor": 0.3, },
     "ruby":    {"baseColorFactor": [0.78, 0.04, 0.12, 1], "metallicFactor": 0.4, "roughnessFactor": 0.03},
@@ -105,7 +105,7 @@ MATS = {
 def write_glb(path, parts):
     """parts: list of (name, (v, n, idx), material_key)"""
     bin_ = bytearray(); views = []; accessors = []; meshes = []; nodes = []
-    mat_keys = sorted({p[2] for p in parts}); mats = [{"name": k, "doubleSided": True, "pbrMetallicRoughness": MATS[k]} for k in mat_keys]
+    mat_keys = sorted({p[2] for p in parts}); mats = [dict({"name": k, "doubleSided": True, "pbrMetallicRoughness": MATS[k]}, **({"alphaMode": "BLEND"} if MATS[k]["baseColorFactor"][3] < 1 else {})) for k in mat_keys]
     def add(data, target):
         while len(bin_) % 4: bin_.append(0)
         off = len(bin_); bin_.extend(data)
@@ -158,7 +158,7 @@ write_glb(f"{out}/pendant.glb", [
 # Universe objects (bigger, shown at real size)
 write_glb(f"{out}/planet.glb", [
     ("planet", xform(sphere(0.12), offset=(0, 0.25, 0)), "planet"),
-    ("rings", xform(disk(0.16, 0.26), rot_x=20, offset=(0, 0.25, 0)), "ringmat"),
+    ("rings", xform(disk(0.17, 0.21), rot_x=25, offset=(0, 0.25, 0)), "ringmat"),
 ])
 write_glb(f"{out}/chrome-sphere.glb", [("sphere", xform(sphere(0.08), offset=(0, 0.08, 0)), "chrome")])
 write_glb(f"{out}/cube.glb", [("cube", xform(box(0.12, 0.12, 0.12), offset=(0, 0.06, 0)), "neon")])

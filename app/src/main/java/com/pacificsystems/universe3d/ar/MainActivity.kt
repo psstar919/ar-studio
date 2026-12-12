@@ -191,6 +191,7 @@ class MainActivity : AppCompatActivity() {
 
         val p = if (nextItem.id == Catalog.VIDEO) makeVideo(anchorNode) else makeModel(anchorNode, nextItem)
         p?.let { placed += it; select(it) }
+        if (placed.size == 1 && gridVisible) { gridVisible = false; sceneView.planeRenderer.isVisible = false }
     }
 
     private fun makeModel(anchorNode: AnchorNode, item: CatalogItem): Placed? {
@@ -249,7 +250,10 @@ class MainActivity : AppCompatActivity() {
         placed.remove(p); selected = placed.lastOrNull()
     }
 
-    private fun clearAll() { while (placed.isNotEmpty()) { selected = placed.last(); removeSelected() } }
+    private fun clearAll() {
+        while (placed.isNotEmpty()) { selected = placed.last(); removeSelected() }
+        gridVisible = true; sceneView.planeRenderer.isVisible = true
+    }
 
     private fun scaleSelected(f: Float) { selected?.content?.let { it.scale = Scale((it.scale.x * f).coerceIn(0.2f, 30f)) } }
 

@@ -7,10 +7,10 @@ object Catalog {
     const val VIDEO = "wall-video"
 
     val jewellery = listOf(
-        CatalogItem("ring", "Gold ring", "◎", 4f),
-        CatalogItem("silver-ring", "Silver ring", "◎", 4f),
-        CatalogItem("rose-band", "Rose band", "○", 4f),
-        CatalogItem("pendant", "Pendant", "◇", 4f),
+        CatalogItem("ring", "Gold ring", "◎", 6f),
+        CatalogItem("silver-ring", "Silver ring", "◎", 6f),
+        CatalogItem("rose-band", "Rose band", "○", 6f),
+        CatalogItem("pendant", "Pendant", "◇", 6f),
     )
     val universe = listOf(
         CatalogItem("planet", "Planet", "◍", 1f),

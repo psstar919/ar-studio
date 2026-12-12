@@ -29,6 +29,7 @@ class RadialMenuView(context: Context, private val onAction: (String) -> Unit) :
     private val main: List<Entry>
     private val jewellery: List<Entry>
     private val universe: List<Entry>
+    private val more: List<Entry>
     private var current: List<Entry>
     private var title = "3D UNIVERSE"
 
@@ -47,6 +48,7 @@ class RadialMenuView(context: Context, private val onAction: (String) -> Unit) :
     private val fillHi = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 20, 140, 180) }
     private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textAlign = Paint.Align.CENTER }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cyan; textAlign = Paint.Align.CENTER }
+    private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(170, 0, 15, 22) }
     private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
 
     private val palmButton = RectF()
@@ -55,19 +57,23 @@ class RadialMenuView(context: Context, private val onAction: (String) -> Unit) :
         setLayerType(LAYER_TYPE_SOFTWARE, null)
         jewellery = Catalog.jewellery.map { Entry(it.label, it.glyph) { pick(it.id) } } + Entry("Back", "‹") { show(mainList(), "3D UNIVERSE") }
         universe = Catalog.universe.map { Entry(it.label, it.glyph) { pick(it.id) } } + Entry("Back", "‹") { show(mainList(), "3D UNIVERSE") }
-        main = listOf(
-            Entry("Jewellery", "◆") { show(jewellery, "JEWELLERY") },
-            Entry("Universe", "✦") { show(universe, "UNIVERSE") },
-            Entry("Wall video", "▶") { pick(Catalog.VIDEO) },
-            Entry("Place here", "+") { onAction("place"); close() },
-            Entry("Bigger", "＋") { onAction("bigger") },
-            Entry("Smaller", "－") { onAction("smaller") },
-            Entry("Rotate", "↻") { onAction("rotate") },
+        more = listOf(
             Entry("Play/Pause", "⏯") { onAction("play") },
-            Entry("Delete", "✕") { onAction("delete") },
             Entry("Clear all", "⌫") { onAction("clear"); close() },
             Entry("Grid", "#") { onAction("grid") },
             Entry("Hand depth", "◐") { onAction("occlusion") },
+            Entry("Back", "‹") { show(mainList(), "3D UNIVERSE") },
+        )
+        main = listOf(
+            Entry("Jewellery", "◆") { show(jewellery, "JEWELLERY") },
+            Entry("Universe", "✦") { show(universe, "UNIVERSE") },
+            Entry("Video", "▶") { pick(Catalog.VIDEO) },
+            Entry("Place", "+") { onAction("place"); close() },
+            Entry("Bigger", "⤢") { onAction("bigger") },
+            Entry("Smaller", "⤡") { onAction("smaller") },
+            Entry("Rotate", "↻") { onAction("rotate") },
+            Entry("Delete", "✕") { onAction("delete") },
+            Entry("More", "…") { show(more, "MORE") },
         )
         current = main
         postOnAnimation(::tick)
@@ -100,7 +106,7 @@ class RadialMenuView(context: Context, private val onAction: (String) -> Unit) :
         postOnAnimation(::tick)
     }
 
-    private fun radius() = min(width, height) * 0.30f
+    private fun radius() = min(width, height) * 0.34f
 
     override fun onDraw(c: Canvas) {
         val s = min(width, height).toFloat()
@@ -118,7 +124,7 @@ class RadialMenuView(context: Context, private val onAction: (String) -> Unit) :
         if (anim < 0.02f) return
         val r = radius() * (0.6f + 0.4f * anim)
         val alpha = (255 * anim).toInt()
-        listOf(ringPaint, dashPaint, glowPaint, fill, fillHi, glyphPaint, labelPaint, titlePaint).forEach { it.alpha = alpha }
+        listOf(ringPaint, dashPaint, glowPaint, fill, fillHi, glyphPaint, labelPaint, titlePaint, pillPaint).forEach { it.alpha = alpha }
         glowPaint.alpha = (alpha * 0.5f).toInt()
 
         c.drawCircle(center.x, center.y, r, glowPaint)
@@ -138,9 +144,9 @@ class RadialMenuView(context: Context, private val onAction: (String) -> Unit) :
         c.drawText(current[highlight].label, center.x, center.y + s * 0.04f, labelPaint)
 
         val n = current.size
-        val bubble = r * 0.24f
+        val bubble = r * 0.21f
         glyphPaint.textSize = bubble * 0.8f
-        labelPaint.textSize = s * 0.026f
+        labelPaint.textSize = s * 0.034f
         for (i in 0 until n) {
             val a = Math.toRadians((-90.0 + i * 360.0 / n))
             val x = center.x + (cos(a) * r).toFloat(); val y = center.y + (sin(a) * r).toFloat()
@@ -149,7 +155,12 @@ class RadialMenuView(context: Context, private val onAction: (String) -> Unit) :
             c.drawCircle(x, y, br, if (hi) fillHi else fill)
             c.drawCircle(x, y, br, ringPaint)
             c.drawText(current[i].glyph, x, y + glyphPaint.textSize * 0.35f, glyphPaint)
-            c.drawText(current[i].label, x, y + br + labelPaint.textSize * 1.1f, labelPaint)
+            // label on the outside of the circle, on a dark pill so it is readable on any background
+            val lx = center.x + (cos(a) * (r + br + labelPaint.textSize * 1.6f)).toFloat()
+            val ly = center.y + (sin(a) * (r + br + labelPaint.textSize * 1.1f)).toFloat() + labelPaint.textSize * 0.35f
+            val tw = labelPaint.measureText(current[i].label) / 2 + 12f
+            c.drawRoundRect(lx - tw, ly - labelPaint.textSize, lx + tw, ly + labelPaint.textSize * 0.35f, 18f, 18f, pillPaint)
+            c.drawText(current[i].label, lx, ly, labelPaint)
         }
     }
 
