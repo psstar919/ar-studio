@@ -64,6 +64,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var handOverlay: HandOverlayView
     private lateinit var palmPhone: PalmPhoneView
     private lateinit var phoneButton: TextView
+    private lateinit var toolbar: android.widget.LinearLayout
     private var phoneMode = false
     private lateinit var menu: RadialMenuView
     private lateinit var status: TextView
@@ -90,6 +91,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashLogger()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) setup()
         else permission.launch(Manifest.permission.CAMERA)
     }
@@ -122,10 +124,24 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { togglePhoneMode() }
         }
         root.addView(phoneButton, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply { setMargins(30, 0, 0, 260) })
+        toolbar = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.argb(150, 0, 20, 30)); setPadding(12, 8, 12, 8)
+            fun btn(t: String, a: () -> Unit) = TextView(this@MainActivity).apply {
+                text = t; textSize = 24f; setTextColor(Color.rgb(120, 230, 255)); setPadding(34, 14, 34, 14)
+                setOnClickListener { a() }
+                setOnTouchListener(RepeatTouch(a))
+            }.also { addView(it) }
+            btn("⟲") { rotateSelected(15f) }; btn("⟳") { rotateSelected(-15f) }
+            btn("－") { scaleSelected(0.92f) }; btn("＋") { scaleSelected(1.08f) }
+            btn("🗑") { removeSelected() }
+            visibility = View.GONE
+        }
+        root.addView(toolbar, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { setMargins(0, 0, 0, 40) })
         setContentView(root)
 
         configureAr()
-        hands = HandTracker(this) { pts, gesture -> runOnUiThread { onHand(pts, gesture) } }
+        hands = HandTracker(this) { pts, gesture -> runOnUiThread { try { onHand(pts, gesture) } catch (e: Exception) { Log.e(TAG, "hand", e) } } }
     }
 
     // ---------------------------------------------------------------- AR setup
@@ -143,7 +159,7 @@ class MainActivity : AppCompatActivity() {
         }
         cameraStream?.isDepthOcclusionEnabled = true
 
-        onSessionUpdated = { _, frame -> onFrame(frame) }
+        onSessionUpdated = { _, frame -> try { onFrame(frame) } catch (e: Exception) { Log.e(TAG, "frame", e) } }
 
     }
 
@@ -262,7 +278,7 @@ class MainActivity : AppCompatActivity() {
             nextItem.onWall && hit != null && isWallHit(hit) ->
                 session.createAnchor(uprightPose(hit.hitPose.translation, normalOf(hit)))
             nextItem.onWall -> { toast("No wall found here, placing the screen in front of you"); session.createAnchor(floatingScreenPose(frame)) }
-            hit != null && isFloorHit(hit) -> hit.createAnchor()
+            hit != null && isFloorHit(hit) -> session.createAnchor(Pose.makeTranslation(hit.hitPose.tx(), hit.hitPose.ty(), hit.hitPose.tz()))
             else -> { toast("Point at a table or floor"); return }
         }
         val anchorNode = AnchorNode(sceneView.engine, anchor).apply {
@@ -407,7 +423,7 @@ class MainActivity : AppCompatActivity() {
         web.dispatchTouchEvent(ev); ev.recycle()
     }
 
-    private fun select(p: Placed?) { selected = p }
+    private fun select(p: Placed?) { selected = p; if (::toolbar.isInitialized) toolbar.visibility = if (p != null) View.VISIBLE else View.GONE }
 
     private fun removeSelected() {
         val p = selected ?: placed.lastOrNull() ?: return
@@ -416,7 +432,7 @@ class MainActivity : AppCompatActivity() {
         sceneView.removeChildNode(p.anchorNode)
         p.anchorNode.anchor.detach()
         p.anchorNode.destroy()
-        placed.remove(p); selected = placed.lastOrNull()
+        placed.remove(p); select(placed.lastOrNull())
     }
 
     private fun clearAll() {
@@ -479,7 +495,9 @@ class MainActivity : AppCompatActivity() {
     private var webTouch: Placed? = null; private var webDownAt = 0L; private var longPress: Runnable? = null
     private var downX = 0f; private var downY = 0f; private var downTime = 0L; private var multi = false
 
-    private fun onTouchLayer(e: MotionEvent): Boolean {
+    private fun onTouchLayer(e: MotionEvent): Boolean = try { touchLayerImpl(e) } catch (ex: Exception) { Log.e(TAG, "touch", ex); true }
+
+    private fun touchLayerImpl(e: MotionEvent): Boolean {
         if (menu.isOpen) return false
         webTouch?.let { w ->
             if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
@@ -560,6 +578,7 @@ class MainActivity : AppCompatActivity() {
     private var palmStart = PointF()
     private var handPinching = false
     private var grabTwist = 0f
+    private var handGoneSince = 0L
     private var scaleRefY = -1f
 
     private object Mathf { fun deltaAngle(a: Float, b: Float): Float { var d = (b - a) % 360f; if (d > 180f) d -= 360f; if (d < -180f) d += 360f; return d } }
@@ -582,7 +601,13 @@ class MainActivity : AppCompatActivity() {
             handPinching -> "Hand: holding"
             else -> "Hand: ${gesture.name.lowercase().replace('_', ' ')}"
         }
-        if (pts == null) { if (handPinching) { handPinching = false; endGrab() }; prevGesture = HandGesture.NONE; palmSince = 0; return }
+        if (pts == null) {
+            if (handPinching) { handPinching = false; endGrab() }
+            prevGesture = HandGesture.NONE; palmSince = 0
+            if (menu.isOpen) { if (handGoneSince == 0L) handGoneSince = SystemClock.uptimeMillis() else if (SystemClock.uptimeMillis() - handGoneSince > 1500) menu.close() }
+            return
+        }
+        handGoneSince = 0L
 
         val palm = PointF((pts[0].x + pts[5].x + pts[9].x + pts[17].x) / 4f, (pts[0].y + pts[5].y + pts[9].y + pts[17].y) / 4f)
         val pinchPoint = PointF((pts[4].x + pts[8].x) / 2f, (pts[4].y + pts[8].y) / 2f)
@@ -609,7 +634,7 @@ class MainActivity : AppCompatActivity() {
             moveGrab(pinchPoint.x, pinchPoint.y)
             // turn your wrist while holding -> object turns with it
             val dTwist = Mathf.deltaAngle(grabTwist, twist)
-            if (kotlin.math.abs(dTwist) > 2f) { rotateSelected(-dTwist); grabTwist = twist }
+            if (kotlin.math.abs(dTwist) > 1f) { rotateSelected(-dTwist * 2.5f); grabTwist = twist }
             palmSince = 0; return
         }
 
@@ -628,7 +653,7 @@ class MainActivity : AppCompatActivity() {
         if (gesture == HandGesture.OPEN_PALM && spread > 0.95f) {
             val now = android.os.SystemClock.uptimeMillis()
             if (palmSince == 0L || hypot(palm.x - palmStart.x, palm.y - palmStart.y) > palmSize * 0.6f) { palmSince = now; palmStart = palm }
-            else if (now - palmSince > 900) { palmSince = 0; menu.open(palm) }
+            else if (now - palmSince > 1500) { palmSince = 0; menu.open(palm) }
         } else palmSince = 0
     }
 
@@ -640,8 +665,13 @@ class MainActivity : AppCompatActivity() {
         val session = sceneView.session ?: return
         val rot = g.content.worldRotation
         val old: Anchor = g.anchorNode.anchor
-        g.anchorNode.anchor = if (g.item.onWall) session.createAnchor(uprightPose(hit.hitPose.translation, normalOf(hit))) else hit.createAnchor()
-        old.detach()
+        val newAnchor = try {
+            if (g.item.onWall) session.createAnchor(uprightPose(hit.hitPose.translation, normalOf(hit)))
+            else session.createAnchor(Pose.makeTranslation(hit.hitPose.tx(), hit.hitPose.ty(), hit.hitPose.tz()))
+        } catch (e: Exception) { Log.w(TAG, "re-anchor failed", e); null }
+        if (newAnchor == null) { g.content.position = Position(); return }
+        g.anchorNode.anchor = newAnchor
+        try { old.detach() } catch (_: Exception) {}
         g.content.position = Position()
         if (!g.item.onWall) g.content.worldRotation = rot
     }
@@ -676,6 +706,37 @@ class MainActivity : AppCompatActivity() {
         hands?.close()
         placed.forEach { it.player?.release() }
         super.onDestroy()
+    }
+
+    /** If the app ever crashes, the reason is saved and shown on the next start (with a Copy button). */
+    private fun installCrashLogger() {
+        val file = java.io.File(filesDir, "last_crash.txt")
+        if (file.exists()) {
+            val text = file.readText(); file.delete()
+            android.app.AlertDialog.Builder(this).setTitle("3D Universe closed last time")
+                .setMessage("Please send this to Claude:\n\n" + text.take(3000))
+                .setPositiveButton("Copy") { _, _ ->
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("crash", text)); toast("Copied")
+                }.setNegativeButton("Close", null).show()
+        }
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try { file.writeText("v${packageManager.getPackageInfo(packageName, 0).versionName}  thread=${t.name}\n" + Log.getStackTraceString(e)) } catch (_: Exception) {}
+            prev?.uncaughtException(t, e)
+        }
+    }
+
+    /** Repeats an action while a button is held down. */
+    private inner class RepeatTouch(private val action: () -> Unit) : View.OnTouchListener {
+        private val r = object : Runnable { override fun run() { action(); mainHandler.postDelayed(this, 60) } }
+        override fun onTouch(v: View, e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { action(); mainHandler.postDelayed(r, 350) }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> mainHandler.removeCallbacks(r)
+            }
+            return true
+        }
     }
 
     companion object { private const val TAG = "3DU" }
