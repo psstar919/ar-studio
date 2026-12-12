@@ -5,6 +5,9 @@ on:
   push:
     branches: [ main, universe3d-android ]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -32,3 +35,15 @@ jobs:
         with:
           name: 3DUniverseAR-apk
           path: app/build/outputs/apk/release/*.apk
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/*.apk 3DUniverseAR.apk
+
+      - name: Publish APK (direct phone download)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: universe3d-v0.1.${{ github.run_number }}
+          name: 3D Universe AR v0.1 (build ${{ github.run_number }})
+          target_commitish: ${{ github.sha }}
+          make_latest: false
+          files: 3DUniverseAR.apk
