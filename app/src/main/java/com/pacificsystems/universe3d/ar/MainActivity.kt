@@ -34,7 +34,13 @@ import io.github.sceneview.math.Rotation
 import io.github.sceneview.math.Scale
 import io.github.sceneview.node.ModelNode
 import io.github.sceneview.node.Node
-import io.github.sceneview.node.VideoNode
+import android.graphics.SurfaceTexture
+import android.view.Surface
+import com.google.android.filament.Stream
+import io.github.sceneview.material.setExternalTexture
+import io.github.sceneview.math.Size
+import io.github.sceneview.node.PlaneNode
+import io.github.sceneview.texture.VideoTexture
 import kotlin.math.hypot
 
 /**
@@ -205,20 +211,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun makeVideo(anchorNode: AnchorNode): Placed? = try {
+        // Video -> SurfaceTexture -> Filament stream -> external texture on a flat plane
+        val surfaceTexture = SurfaceTexture(0).apply { detachFromGLContext() }
+        val surface = Surface(surfaceTexture)
+        val stream = Stream.Builder().stream(surfaceTexture).build(sceneView.engine)
+        val texture = VideoTexture.Builder().stream(stream).build(sceneView.engine)
+        val material = sceneView.materialLoader.createVideoInstance(texture).apply { setExternalTexture(texture) }
+
         val player = MediaPlayer().apply {
+            setSurface(surface)
             setDataSource(Catalog.videoUrl); isLooping = true
             setOnPreparedListener { it.start() }
             setOnErrorListener { _, what, _ -> Log.w(TAG, "video error $what"); true }
             prepareAsync()
         }
-        val video = VideoNode(materialLoader = sceneView.materialLoader, player = player).apply {
-            // wall plane "up" is the wall normal; stand the screen flat against it, 4 mm off the wall
-            rotation = Rotation(x = -90f)
-            position = Position(y = 0.004f)
-            scale = Scale(0.8f)
-            isEditable = true
-            isRotationEditable = false
-        }
+        // Wall plane: anchor "up" (Y) is the wall normal, so a plane with normal Y lies flat on the wall.
+        val video = PlaneNode(
+            engine = sceneView.engine,
+            size = Size(0.8f, 0.45f),
+            center = Position(y = 0.004f),         // 4 mm off the wall
+            materialInstance = material
+        )
         anchorNode.addChildNode(video)
         Placed(anchorNode, video, Catalog.screens[0], player)
     } catch (e: Exception) {
@@ -314,7 +327,7 @@ class MainActivity : AppCompatActivity() {
         val old: Anchor = g.anchorNode.anchor
         g.anchorNode.anchor = hit.createAnchor()
         old.detach()
-        g.content.position = if (g.item.onWall) Position(y = 0.004f) else Position()
+        g.content.position = Position()
         g.content.worldRotation = rot
     }
 
