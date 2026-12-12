@@ -34,7 +34,7 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
     private val tiles: List<Tile> by lazy {
         WebApps.all.map { Tile(it.name, WebApps.icon(it), it, null) } + nativeApps()
     }
-    private val perPage = 9
+    private val perPage = 12
     private var page = 0
     private val pageCount get() = ((tiles.size + perPage - 1) / perPage).coerceAtLeast(1)
 
@@ -56,6 +56,10 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
     private val chipEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cyan; style = Paint.Style.STROKE; strokeWidth = 3f }
     private val chipText = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
     private val thumbDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 210, 90) }
+    private val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply { maskFilter = BlurMaskFilter(22f, BlurMaskFilter.Blur.NORMAL) }
+    private val lightText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(235, 235, 250, 255); textAlign = Paint.Align.CENTER; setShadowLayer(10f, 0f, 0f, Color.argb(200, 120, 220, 255))
+    }
 
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val dateFmt = SimpleDateFormat("d MMM", Locale.getDefault())
@@ -111,14 +115,14 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
 
     private fun cellRect(i: Int): RectF {
         val col = i % 3; val row = i / 3
-        val cw = (W - 40f) / 3f; val ch = (H - 150f) / 3f
-        return RectF(20f + col * cw, 60f + row * ch, 20f + (col + 1) * cw, 60f + (row + 1) * ch)
+        val cw = (W - 120f) / 3f; val ch = (H - 140f) / 4f
+        return RectF(60f + col * cw, 40f + row * ch, 60f + (col + 1) * cw, 40f + (row + 1) * ch)
     }
 
     // ---------------------------------------------------------- one-hand thumb control
 
-    private val prevArrow = RectF(20f, H - 85f, 200f, H - 15f)
-    private val nextArrow = RectF(W - 200f, H - 85f, W - 20f, H - 15f)
+    private val prevArrow = RectF(60f, H - 95f, 220f, H - 20f)
+    private val nextArrow = RectF(W - 220f, H - 95f, W - 60f, H - 20f)
 
     private fun targetAt(screen: PointF): Int {
         val q = floatArrayOf(screen.x, screen.y); inverse.mapPoints(q)
@@ -160,26 +164,30 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
         val now = SystemClock.uptimeMillis()
         val prog = if (hover != NONE) ((now - hoverSince) / 450f).coerceIn(0f, 1f) else 0f
 
-        // ---- PALM: app grid, glued to the palm
+        // ---- PALM: small glowing app icons printed on the skin (no panel), 3 x 4
         c.save(); c.concat(palmMatrix)
-        val r = RectF(4f, 4f, W - 4f, H - 4f)
-        c.drawRoundRect(r, 44f, 44f, glass); c.drawRoundRect(r, 44f, 44f, glow); c.drawRoundRect(r, 44f, 44f, edge)
-        val isWeb = tileAt(0)?.web != null
-        c.drawText(if (isWeb) "APPS" else "PHONE APPS", W / 2, 44f, header)
         for (i in 0 until perPage) {
             val t = tileAt(i) ?: continue
             val cr = cellRect(i)
-            val sz = minOf(cr.width(), cr.height()) * 0.62f
-            val ic = RectF(cr.centerX() - sz / 2, cr.top + 6f, cr.centerX() + sz / 2, cr.top + 6f + sz)
+            val sz = minOf(cr.width(), cr.height()) * 0.50f
+            val ic = RectF(cr.centerX() - sz / 2, cr.centerY() - sz / 2, cr.centerX() + sz / 2, cr.centerY() + sz / 2)
+            halo.color = Color.argb(if (i == hover) 200 else 90, 140, 220, 255)
+            c.drawRoundRect(RectF(ic.left - 8, ic.top - 8, ic.right + 8, ic.bottom + 8), sz * 0.3f, sz * 0.3f, halo)
+            icon.alpha = if (i == hover) 255 else 205
             c.drawBitmap(t.icon, null, ic, icon)
-            c.drawText(t.label.take(9), cr.centerX(), ic.bottom + 30f, tileName)
-            if (i == hover) c.drawArc(RectF(ic.left - 9, ic.top - 9, ic.right + 9, ic.bottom + 9), -90f, 360f * prog, false, ring)
+            if (i == hover) {
+                c.drawArc(RectF(ic.left - 10, ic.top - 10, ic.right + 10, ic.bottom + 10), -90f, 360f * prog, false, ring)
+                lightText.textSize = 34f
+                c.drawText(t.label, cr.centerX(), ic.top - 18f, lightText)
+            }
         }
-        c.drawRoundRect(prevArrow, 30f, 30f, if (hover == PREV) ring else chipEdge)
-        c.drawRoundRect(nextArrow, 30f, 30f, if (hover == NEXT) ring else chipEdge)
-        c.drawText("‹", prevArrow.centerX(), prevArrow.centerY() + 16f, header)
-        c.drawText("${page + 1}/$pageCount", W / 2, H - 38f, tileName)
-        c.drawText("›", nextArrow.centerX(), nextArrow.centerY() + 16f, header)
+        lightText.textSize = 44f
+        c.drawText("‹", prevArrow.centerX(), prevArrow.centerY() + 14f, lightText)
+        c.drawText("›", nextArrow.centerX(), nextArrow.centerY() + 14f, lightText)
+        lightText.textSize = 26f
+        c.drawText("${page + 1}/$pageCount", W / 2, H - 45f, lightText)
+        if (hover == PREV) c.drawArc(prevArrow, -90f, 360f * prog, false, ring)
+        if (hover == NEXT) c.drawArc(nextArrow, -90f, 360f * prog, false, ring)
         c.restore()
 
         // ---- FINGERS: info printed along each finger
@@ -200,11 +208,8 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
         var ang = Math.toDegrees(kotlin.math.atan2((p[upper].y - p[base].y).toDouble(), (p[upper].x - p[base].x).toDouble())).toFloat()
         if (ang > 90f) ang -= 180f; if (ang < -90f) ang += 180f        // keep text readable
         c.save(); c.rotate(ang, x, y)
-        val tw = chipText.measureText(text) / 2 + 12f; val th = chipText.textSize
-        val rr = RectF(x - tw, y - th * 0.7f, x + tw, y + th * 0.5f)
-        c.drawRoundRect(rr, th * 0.5f, th * 0.5f, chipBg)
-        c.drawRoundRect(rr, th * 0.5f, th * 0.5f, if (active) ring else chipEdge)
-        c.drawText(text, x, y + th * 0.3f, chipText)
+        lightText.textSize = chipText.textSize * 0.8f
+        c.drawText(text, x, y + lightText.textSize * 0.35f, lightText)
         c.restore()
         if (active) c.drawArc(RectF(p[upper + 1].x - 24, p[upper + 1].y - 24, p[upper + 1].x + 24, p[upper + 1].y + 24), -90f, 360f * prog, false, ring)
     }
