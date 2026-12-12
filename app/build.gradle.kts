@@ -16,8 +16,15 @@ android {
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
+    signingConfigs {
+        create("universe") {
+            // fixed key so every new build installs over the old one
+            storeFile = file("universe3d.keystore"); storePassword = "universe3d"
+            keyAlias = "universe3d"; keyPassword = "universe3d"
+        }
+    }
     buildTypes {
-        release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") }
+        release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("universe") }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
