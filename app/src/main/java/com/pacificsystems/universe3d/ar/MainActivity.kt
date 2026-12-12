@@ -98,6 +98,10 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(status, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
 
+        val touchLayer = View(this)
+        touchLayer.setOnTouchListener { _, e -> onTouchLayer(e) }
+        root.addView(touchLayer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
         menu = RadialMenuView(this, ::onMenu)
         root.addView(menu, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         setContentView(root)
@@ -256,8 +260,7 @@ class MainActivity : AppCompatActivity() {
         val instance = sceneView.modelLoader.createModelInstance(assetFileLocation = "models/${item.id}.glb")
         val model = ModelNode(modelInstance = instance, scaleToUnits = null).apply {
             scale = Scale(item.displayScale)
-            isEditable = true                       // drag / pinch / rotate with fingers on screen
-            editableScaleRange = 0.2f..30f
+            isEditable = false                      // own touch + hand control below
         }
         // face the viewer
         lastFrame?.camera?.pose?.let { cam ->
@@ -343,16 +346,76 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- hands
 
+    // ---- shared grab / move (used by hand pinch and by finger touch)
+
+    private fun beginGrab(p: Placed) { grabbing = p; lastGrabHit = null; select(p) }
+
+    private fun moveGrab(x: Float, y: Float) {
+        val g = grabbing ?: return
+        val frame = lastFrame ?: return
+        hitSurface(frame, x, y, g.item.onWall)?.let { hit ->
+            lastGrabHit = hit
+            val hp = hit.hitPose
+            // smooth follow so it glides instead of jumping
+            val cur = g.content.worldPosition
+            val k = 0.45f
+            g.content.worldPosition = Position(cur.x + (hp.tx() - cur.x) * k, cur.y + (hp.ty() - cur.y) * k, cur.z + (hp.tz() - cur.z) * k)
+        }
+    }
+
+    // ---- finger touch: 1 finger drags an object, 2 fingers resize + rotate the selected object
+
+    private var touchDragging = false
+    private var prevSpan = 0f
+    private var prevAngle = 0f
+
+    private fun onTouchLayer(e: MotionEvent): Boolean {
+        if (menu.isOpen) return false
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val p = pickNearest(e.x, e.y, 180f) ?: return false     // not on an object: let AR view handle tap-to-place
+                beginGrab(p); touchDragging = true; return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
+                touchDragging = false
+                prevSpan = span(e); prevAngle = angle(e)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (e.pointerCount >= 2) {
+                    val sp = span(e); val an = angle(e)
+                    if (prevSpan > 10f) scaleSelected(sp / prevSpan)
+                    rotateSelected(-(an - prevAngle))
+                    prevSpan = sp; prevAngle = an
+                } else if (touchDragging) moveGrab(e.x, e.y)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { touchDragging = false; endGrab() }
+        }
+        return true
+    }
+
+    private fun span(e: MotionEvent) = hypot(e.getX(1) - e.getX(0), e.getY(1) - e.getY(0))
+    private fun angle(e: MotionEvent) = Math.toDegrees(kotlin.math.atan2((e.getY(1) - e.getY(0)).toDouble(), (e.getX(1) - e.getX(0)).toDouble())).toFloat()
+
+    // ---- hands
+
+    private var palmSince = 0L
+    private var palmStart = PointF()
+    private var handPinching = false
+
     private fun onHand(pts: List<PointF>?, gesture: HandGesture) {
         handOverlay.update(pts, gesture)
         menu.handStatus = when {
             hands?.isReady != true -> "Hand tracking starting…"
             pts == null -> "Show your hand behind the phone"
+            handPinching -> "Hand: holding"
             else -> "Hand: ${gesture.name.lowercase().replace('_', ' ')}"
         }
-        if (pts == null) { endGrab(); prevGesture = HandGesture.NONE; return }
+        if (pts == null) { if (handPinching) { handPinching = false; endGrab() }; prevGesture = HandGesture.NONE; palmSince = 0; return }
+
         val palm = PointF((pts[0].x + pts[5].x + pts[9].x + pts[17].x) / 4f, (pts[0].y + pts[5].y + pts[9].y + pts[17].y) / 4f)
         val pinchPoint = PointF((pts[4].x + pts[8].x) / 2f, (pts[4].y + pts[8].y) / 2f)
+        val palmSize = hypot(pts[0].x - pts[9].x, pts[0].y - pts[9].y).coerceAtLeast(1f)
+        val pinchRatio = hypot(pts[4].x - pts[8].x, pts[4].y - pts[8].y) / palmSize
         val started = gesture != prevGesture
         prevGesture = gesture
 
@@ -361,22 +424,22 @@ class MainActivity : AppCompatActivity() {
             if (started) menu.onGesture(gesture)
             return
         }
-        when (gesture) {
-            HandGesture.OPEN_PALM -> if (started) menu.open(palm)
-            HandGesture.PINCH_INDEX -> {
-                // grab: pinch near an object, move hand, release to drop it there (re-anchored)
-                if (started) grabbing = pickNearest(pinchPoint.x, pinchPoint.y, 220f)?.also { select(it) }
-                grabbing?.let { g ->
-                    val frame = lastFrame ?: return@let
-                    hitSurface(frame, pinchPoint.x, pinchPoint.y, g.item.onWall)?.let { hit ->
-                        lastGrabHit = hit
-                        val hp = hit.hitPose
-                        g.content.worldPosition = Position(hp.tx(), hp.ty(), hp.tz())
-                    }
-                }
-            }
-            else -> endGrab()
+
+        // Grab = thumb + index pinch, with hysteresis (start < 0.30, release > 0.50) so it never flickers.
+        if (!handPinching && pinchRatio < 0.30f) {
+            val p = pickNearest(pinchPoint.x, pinchPoint.y, 320f)
+            if (p != null) { handPinching = true; beginGrab(p) }
+        } else if (handPinching && pinchRatio > 0.50f) {
+            handPinching = false; endGrab()
         }
+        if (handPinching) { moveGrab(pinchPoint.x, pinchPoint.y); palmSince = 0; return }
+
+        // Menu = open palm held still for 0.6 s (so reaching for things does not open it)
+        if (gesture == HandGesture.OPEN_PALM) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (palmSince == 0L || hypot(palm.x - palmStart.x, palm.y - palmStart.y) > palmSize * 0.6f) { palmSince = now; palmStart = palm }
+            else if (now - palmSince > 600) { palmSince = 0; menu.open(palm) }
+        } else palmSince = 0
     }
 
     private fun endGrab() {
