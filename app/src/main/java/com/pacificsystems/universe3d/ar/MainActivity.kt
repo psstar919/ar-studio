@@ -589,11 +589,11 @@ class MainActivity : AppCompatActivity() {
         handOverlay.visibility = if (phoneMode) View.GONE else View.VISIBLE
         if (phoneMode) { menu.close(); endGrab(); handPinching = false }
         phoneButton.setBackgroundColor(if (phoneMode) Color.argb(200, 20, 140, 180) else Color.argb(150, 0, 25, 35))
-        toast(if (phoneMode) "Phone on palm: show your open palm. Thumb on a finger joint opens the app" else "Phone on palm OFF")
+        toast(if (phoneMode) "Phone on palm: open palm to the camera. Point at an app with your other hand, or use your thumb" else "Phone on palm OFF")
     }
 
     private fun onHand(pts: List<PointF>?, gesture: HandGesture) {
-        if (phoneMode) { palmPhone.update(pts); return }
+        if (phoneMode) { palmPhone.update(pts, hands?.secondHand); return }
         handOverlay.update(pts, gesture)
         menu.handStatus = when {
             hands?.isReady != true -> "Hand tracking starting…"

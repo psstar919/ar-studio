@@ -38,14 +38,17 @@ class HandTracker(context: Context, private val listener: (points: List<PointF>?
     private var candidate = HandGesture.NONE; private var candidateFrames = 0
     var gesture = HandGesture.NONE; private set
     private val filters = Array(21) { OneEuro2D() }
+    private val filters2 = Array(21) { OneEuro2D() }
+    /** The other hand (e.g. the pointing hand), or null. Screen pixels. */
+    @Volatile var secondHand: List<PointF>? = null
 
     init {
         executor.execute {
-            try {
+            for (delegate in listOf(Delegate.GPU, Delegate.CPU)) try {
                 val options = HandLandmarker.HandLandmarkerOptions.builder()
-                    .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand_landmarker.task").setDelegate(Delegate.CPU).build())
+                    .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand_landmarker.task").setDelegate(delegate).build())
                     .setRunningMode(RunningMode.LIVE_STREAM)
-                    .setNumHands(1)
+                    .setNumHands(2)
                     .setMinHandDetectionConfidence(0.5f)
                     .setMinHandPresenceConfidence(0.5f)
                     .setMinTrackingConfidence(0.5f)
@@ -53,8 +56,10 @@ class HandTracker(context: Context, private val listener: (points: List<PointF>?
                     .setErrorListener { e -> Log.e(TAG, "MediaPipe error", e); busy.set(false) }
                     .build()
                 landmarker = HandLandmarker.createFromOptions(context, options)
+                Log.i(TAG, "Hand tracker running on $delegate")
+                break
             } catch (e: Exception) {
-                Log.e(TAG, "Hand tracker could not start", e)
+                Log.e(TAG, "Hand tracker could not start on $delegate", e)
             }
         }
     }
@@ -107,17 +112,22 @@ class HandTracker(context: Context, private val listener: (points: List<PointF>?
 
     private fun onResult(result: HandLandmarkerResult) {
         busy.set(false)
-        val hand = result.landmarks().firstOrNull()
-        if (hand == null || hand.size < 21) {
-            filters.forEach { it.reset() }
+        val all = result.landmarks().filter { it.size >= 21 }
+        if (all.isEmpty()) {
+            filters.forEach { it.reset() }; filters2.forEach { it.reset() }; secondHand = null
             setGesture(HandGesture.NONE); listener(null, gesture); return
         }
         val now = SystemClock.uptimeMillis() / 1000f
-        val pts = hand.mapIndexed { i, lm ->
-            val x = origin.x + lm.x() * axisX.x + lm.y() * axisY.x
-            val y = origin.y + lm.x() * axisX.y + lm.y() * axisY.y
-            filters[i].filter(x, y, now)
-        }
+        fun toScreen(hand: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>, f: Array<OneEuro2D>) =
+            hand.mapIndexed { i, lm ->
+                val x = origin.x + lm.x() * axisX.x + lm.y() * axisY.x
+                val y = origin.y + lm.x() * axisX.y + lm.y() * axisY.y
+                f[i].filter(x, y, now, predict = 0.06f)    // look ~60 ms ahead to hide tracking delay
+            }
+        // main hand = the bigger one on screen (closest to the camera)
+        val sorted = all.sortedByDescending { h -> hypot(h[0].x() - h[9].x(), h[0].y() - h[9].y()) }
+        val pts = toScreen(sorted[0], filters)
+        secondHand = if (sorted.size > 1) toScreen(sorted[1], filters2) else { filters2.forEach { it.reset() }; null }
         setGesture(classify(pts))
         listener(pts, gesture)
     }
@@ -153,14 +163,14 @@ class HandTracker(context: Context, private val listener: (points: List<PointF>?
 class OneEuro2D(private val minCutoff: Float = 1.7f, private val beta: Float = 0.01f, private val dCutoff: Float = 1f) {
     private var x = 0f; private var y = 0f; private var dx = 0f; private var dy = 0f; private var t = -1f
     fun reset() { t = -1f }
-    fun filter(nx: Float, ny: Float, now: Float): PointF {
+    fun filter(nx: Float, ny: Float, now: Float, predict: Float = 0f): PointF {
         if (t < 0f) { x = nx; y = ny; dx = 0f; dy = 0f; t = now; return PointF(nx, ny) }
         val dt = (now - t).coerceAtLeast(1e-3f); t = now
         val ad = alpha(dCutoff, dt)
         dx += ad * ((nx - x) / dt - dx); dy += ad * ((ny - y) / dt - dy)
         val a = alpha(minCutoff + beta * hypot(dx, dy), dt)
         x += a * (nx - x); y += a * (ny - y)
-        return PointF(x, y)
+        return PointF(x + dx * predict, y + dy * predict)
     }
     private fun alpha(cutoff: Float, dt: Float): Float { val tau = 1f / (2f * Math.PI.toFloat() * cutoff); return 1f / (1f + tau / dt) }
 }

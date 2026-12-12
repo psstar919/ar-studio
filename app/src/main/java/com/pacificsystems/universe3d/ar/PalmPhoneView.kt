@@ -62,8 +62,12 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
 
     init { setLayerType(LAYER_TYPE_SOFTWARE, null) }
 
-    fun update(p: List<PointF>?) {
+    private var pointer: PointF? = null
+
+    /** p = palm hand, other = the second (pointing) hand if visible. */
+    fun update(p: List<PointF>?, other: List<PointF>? = null) {
         pts = p
+        pointer = other?.get(8)
         if (p == null) { haveCorners = false; hover = NONE } else { updateQuad(p); handleThumb(p) }
         invalidate()
     }
@@ -82,14 +86,21 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
     // ---------------------------------------------------------- palm geometry (smoothed)
 
     private fun updateQuad(p: List<PointF>) {
-        // palm square: index knuckle to little knuckle on top, wrist line at the bottom, a bit bigger
-        val ax = p[5].x - p[17].x; val ay = p[5].y - p[17].y
-        val tl = PointF(p[5].x + ax * 0.08f, p[5].y + ay * 0.08f)
-        val tr = PointF(p[17].x - ax * 0.08f, p[17].y - ay * 0.08f)
-        val br = PointF(p[0].x - ax * 0.45f, p[0].y - ay * 0.45f)
-        val bl = PointF(p[0].x + ax * 0.45f, p[0].y + ay * 0.45f)
-        val target = arrayOf(tl, tr, br, bl)
-        val k = if (haveCorners) 0.5f else 1f
+        // "up" = wrist -> middle knuckle. "right" = up turned 90 deg on screen (so text is never mirrored)
+        var ux = p[9].x - p[0].x; var uy = p[9].y - p[0].y
+        val len = hypot(ux, uy).coerceAtLeast(1f); ux /= len; uy /= len
+        val rx = -uy; val ry = ux
+        val cx = (p[0].x + p[5].x + p[9].x + p[17].x) / 4f
+        val cy = (p[0].y + p[5].y + p[9].y + p[17].y) / 4f
+        val h = len * 0.80f
+        val w = kotlin.math.abs((p[17].x - p[5].x) * rx + (p[17].y - p[5].y) * ry) * 0.95f
+        val hx = ux * h / 2; val hy = uy * h / 2; val wx = rx * w / 2; val wy = ry * w / 2
+        val target = arrayOf(
+            PointF(cx + hx - wx, cy + hy - wy),   // top-left
+            PointF(cx + hx + wx, cy + hy + wy),   // top-right
+            PointF(cx - hx + wx, cy - hy + wy),   // bottom-right
+            PointF(cx - hx - wx, cy - hy - wy))   // bottom-left
+        val k = if (haveCorners) 0.6f else 1f
         for (i in 0..3) { corners[i].x += (target[i].x - corners[i].x) * k; corners[i].y += (target[i].y - corners[i].y) * k }
         haveCorners = true
         val src = floatArrayOf(0f, 0f, W, 0f, W, H, 0f, H)
@@ -100,25 +111,36 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
 
     private fun cellRect(i: Int): RectF {
         val col = i % 3; val row = i / 3
-        val cw = (W - 60f) / 3f; val ch = (H - 130f) / 3f
-        return RectF(30f + col * cw, 100f + row * ch, 30f + (col + 1) * cw, 100f + (row + 1) * ch)
+        val cw = (W - 40f) / 3f; val ch = (H - 150f) / 3f
+        return RectF(20f + col * cw, 60f + row * ch, 20f + (col + 1) * cw, 60f + (row + 1) * ch)
     }
 
     // ---------------------------------------------------------- one-hand thumb control
 
+    private val prevArrow = RectF(20f, H - 85f, 200f, H - 15f)
+    private val nextArrow = RectF(W - 200f, H - 85f, W - 20f, H - 15f)
+
+    private fun targetAt(screen: PointF): Int {
+        val q = floatArrayOf(screen.x, screen.y); inverse.mapPoints(q)
+        if (q[0] !in -10f..W + 10f || q[1] !in -10f..H + 10f) return NONE
+        if (nextArrow.contains(q[0], q[1])) return NEXT
+        if (prevArrow.contains(q[0], q[1])) return PREV
+        for (i in 0 until perPage) if (cellRect(i).contains(q[0], q[1]) && tileAt(i) != null) return i
+        return NONE
+    }
+
     private fun handleThumb(p: List<PointF>) {
         val palm = hypot(p[0].x - p[9].x, p[0].y - p[9].y).coerceAtLeast(1f)
-        val thumb = floatArrayOf(p[4].x, p[4].y)
-        inverse.mapPoints(thumb)
-        var target = NONE
-        if (thumb[0] in 0f..W && thumb[1] in 0f..H) {
-            for (i in 0 until perPage) if (cellRect(i).contains(thumb[0], thumb[1]) && tileAt(i) != null) target = i
-        }
+        // other hand's index finger first (most precise), then this hand's thumb
+        var target = pointer?.let { targetAt(it) } ?: NONE
+        val byPointer = target != NONE
+        if (target == NONE) target = targetAt(p[4])
         if (target == NONE && hypot(p[4].x - p[8].x, p[4].y - p[8].y) / palm < 0.22f) target = NEXT
         if (target == NONE && hypot(p[4].x - p[20].x, p[4].y - p[20].y) / palm < 0.22f) target = PREV
         val now = SystemClock.uptimeMillis()
         if (target != hover) { hover = target; hoverSince = now; return }
-        if (hover != NONE && now - hoverSince > 500 && now - lastFired > 1200) {
+        val dwell = if (byPointer) 350 else 500
+        if (hover != NONE && now - hoverSince > dwell && now - lastFired > 1000) {
             lastFired = now; hoverSince = now
             when (hover) {
                 NEXT -> page = (page + 1) % pageCount
@@ -136,45 +158,55 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
         val p = pts ?: return
         if (!haveCorners) return
         val now = SystemClock.uptimeMillis()
-        val prog = if (hover != NONE) ((now - hoverSince) / 500f).coerceIn(0f, 1f) else 0f
+        val prog = if (hover != NONE) ((now - hoverSince) / 450f).coerceIn(0f, 1f) else 0f
 
-        // ---- PALM: app grid, warped onto the palm
+        // ---- PALM: app grid, glued to the palm
         c.save(); c.concat(palmMatrix)
-        val r = RectF(8f, 8f, W - 8f, H - 8f)
-        c.drawRoundRect(r, 50f, 50f, glass); c.drawRoundRect(r, 50f, 50f, glow); c.drawRoundRect(r, 50f, 50f, edge)
-        val first = tileAt(0)
-        c.drawText(if (first?.web != null) "APPS  •  open as window" else "PHONE APPS  •  full screen", W / 2, 66f, header)
+        val r = RectF(4f, 4f, W - 4f, H - 4f)
+        c.drawRoundRect(r, 44f, 44f, glass); c.drawRoundRect(r, 44f, 44f, glow); c.drawRoundRect(r, 44f, 44f, edge)
+        val isWeb = tileAt(0)?.web != null
+        c.drawText(if (isWeb) "APPS" else "PHONE APPS", W / 2, 44f, header)
         for (i in 0 until perPage) {
             val t = tileAt(i) ?: continue
             val cr = cellRect(i)
-            val s = minOf(cr.width(), cr.height()) * 0.58f
-            val ic = RectF(cr.centerX() - s / 2, cr.top + 10f, cr.centerX() + s / 2, cr.top + 10f + s)
+            val sz = minOf(cr.width(), cr.height()) * 0.62f
+            val ic = RectF(cr.centerX() - sz / 2, cr.top + 6f, cr.centerX() + sz / 2, cr.top + 6f + sz)
             c.drawBitmap(t.icon, null, ic, icon)
-            c.drawText(t.label.take(10), cr.centerX(), ic.bottom + 34f, tileName)
-            if (i == hover) c.drawArc(RectF(ic.left - 10, ic.top - 10, ic.right + 10, ic.bottom + 10), -90f, 360f * prog, false, ring)
+            c.drawText(t.label.take(9), cr.centerX(), ic.bottom + 30f, tileName)
+            if (i == hover) c.drawArc(RectF(ic.left - 9, ic.top - 9, ic.right + 9, ic.bottom + 9), -90f, 360f * prog, false, ring)
         }
-        c.drawText("${page + 1} / $pageCount", W / 2, H - 18f, tileName)
+        c.drawRoundRect(prevArrow, 30f, 30f, if (hover == PREV) ring else chipEdge)
+        c.drawRoundRect(nextArrow, 30f, 30f, if (hover == NEXT) ring else chipEdge)
+        c.drawText("‹", prevArrow.centerX(), prevArrow.centerY() + 16f, header)
+        c.drawText("${page + 1}/$pageCount", W / 2, H - 38f, tileName)
+        c.drawText("›", nextArrow.centerX(), nextArrow.centerY() + 16f, header)
         c.restore()
 
-        // ---- FINGERS: info chips on the finger tips
+        // ---- FINGERS: info printed along each finger
         val palmSize = hypot(p[0].x - p[9].x, p[0].y - p[9].y)
-        chipText.textSize = (palmSize * 0.14f).coerceIn(22f, 48f)
-        chip(c, p[8], timeFmt.format(Date()), hover == NEXT, prog)
-        chip(c, p[12], "${battery()}%", false, 0f)
-        chip(c, p[16], dateFmt.format(Date()), false, 0f)
-        chip(c, p[20], "▣ ${windowCount()}", hover == PREV, prog)
+        chipText.textSize = (palmSize * 0.12f).coerceIn(18f, 44f)
+        alongFinger(c, p, 5, 6, 7, timeFmt.format(Date()), hover == NEXT, prog)
+        alongFinger(c, p, 9, 10, 11, "⚡${battery()}%", false, 0f)
+        alongFinger(c, p, 13, 14, 15, dateFmt.format(Date()), false, 0f)
+        alongFinger(c, p, 17, 18, 19, "▣${windowCount()}", hover == PREV, prog)
 
-        c.drawCircle(p[4].x, p[4].y, 12f, thumbDot)   // shows where your thumb is
+        pointer?.let { c.drawCircle(it.x, it.y, 14f, thumbDot) }
         postInvalidateOnAnimation()
     }
 
-    private fun chip(c: Canvas, at: PointF, text: String, active: Boolean, prog: Float) {
-        val tw = chipText.measureText(text) / 2 + 18f; val h = chipText.textSize * 0.75f
-        val y = at.y - chipText.textSize * 1.1f
-        val rr = RectF(at.x - tw, y - h, at.x + tw, y + h * 0.6f)
-        c.drawRoundRect(rr, 22f, 22f, chipBg); c.drawRoundRect(rr, 22f, 22f, if (active) ring else chipEdge)
-        c.drawText(text, at.x, y + h * 0.25f, chipText)
-        if (active) c.drawArc(RectF(at.x - 26, at.y - 26, at.x + 26, at.y + 26), -90f, 360f * prog, false, ring)
+    /** Draws text along a finger (between its first and second joints), rotated with the finger. */
+    private fun alongFinger(c: Canvas, p: List<PointF>, base: Int, mid: Int, upper: Int, text: String, active: Boolean, prog: Float) {
+        val x = (p[mid].x + p[upper].x) / 2f; val y = (p[mid].y + p[upper].y) / 2f
+        var ang = Math.toDegrees(kotlin.math.atan2((p[upper].y - p[base].y).toDouble(), (p[upper].x - p[base].x).toDouble())).toFloat()
+        if (ang > 90f) ang -= 180f; if (ang < -90f) ang += 180f        // keep text readable
+        c.save(); c.rotate(ang, x, y)
+        val tw = chipText.measureText(text) / 2 + 12f; val th = chipText.textSize
+        val rr = RectF(x - tw, y - th * 0.7f, x + tw, y + th * 0.5f)
+        c.drawRoundRect(rr, th * 0.5f, th * 0.5f, chipBg)
+        c.drawRoundRect(rr, th * 0.5f, th * 0.5f, if (active) ring else chipEdge)
+        c.drawText(text, x, y + th * 0.3f, chipText)
+        c.restore()
+        if (active) c.drawArc(RectF(p[upper + 1].x - 24, p[upper + 1].y - 24, p[upper + 1].x + 24, p[upper + 1].y + 24), -90f, 360f * prog, false, ring)
     }
 
     private var batt = -1; private var battAt = 0L
@@ -187,5 +219,5 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
         return batt
     }
 
-    companion object { private const val W = 600f; private const val H = 660f; private const val NONE = -1; private const val NEXT = -2; private const val PREV = -3 }
+    companion object { private const val W = 600f; private const val H = 640f; private const val NONE = -1; private const val NEXT = -2; private const val PREV = -3 }
 }
