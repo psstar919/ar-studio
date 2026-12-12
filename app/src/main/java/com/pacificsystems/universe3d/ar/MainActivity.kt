@@ -46,6 +46,9 @@ import com.google.android.filament.Stream
 import io.github.sceneview.material.setExternalTexture
 import io.github.sceneview.math.Size
 import io.github.sceneview.node.PlaneNode
+import io.github.sceneview.node.ViewNode2
+import android.webkit.WebView
+import android.os.SystemClock
 import io.github.sceneview.texture.VideoTexture
 import kotlin.math.hypot
 
@@ -66,7 +69,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private var hands: HandTracker? = null
 
-    private class Placed(val anchorNode: AnchorNode, val content: Node, val item: CatalogItem, val player: MediaPlayer? = null)
+    private class Placed(val anchorNode: AnchorNode, val content: Node, val item: CatalogItem, val player: MediaPlayer? = null,
+                         val web: WebView? = null, val webW: Int = 0, val webH: Int = 0)
     private val placed = mutableListOf<Placed>()
     private var selected: Placed? = null
 
@@ -92,12 +96,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun setup() {
         val root = FrameLayout(this)
-        sceneView = ARSceneView(this)
+        sceneView = ARSceneView(this, viewNodeWindowManager = ViewNode2.WindowManager(this))
         root.addView(sceneView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
         handOverlay = HandOverlayView(this)
         root.addView(handOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        palmPhone = PalmPhoneView(this).apply { visibility = View.GONE }
+        palmPhone = PalmPhoneView(this, onOpenWeb = { app -> openWindow(app) }, windowCount = { placed.count { it.web != null } }).apply { visibility = View.GONE }
         root.addView(palmPhone, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
         status = TextView(this).apply {
@@ -223,10 +227,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** No wall found: float the screen upright 1.5 m in front of the camera, facing the user. */
-    private fun floatingScreenPose(frame: Frame): Pose {
+    private fun floatingScreenPose(frame: Frame, dist: Float = 1.5f): Pose {
         val cam = frame.camera.pose
         val f = cam.zAxis   // camera looks along -Z
-        val pos = floatArrayOf(cam.tx() - f[0] * 1.5f, cam.ty() - f[1] * 1.5f, cam.tz() - f[2] * 1.5f)
+        val pos = floatArrayOf(cam.tx() - f[0] * dist, cam.ty() - f[1] * dist, cam.tz() - f[2] * dist)
         return uprightPose(pos, floatArrayOf(f[0], 0f, f[2]))
     }
 
@@ -330,11 +334,85 @@ class MainActivity : AppCompatActivity() {
         Log.e(TAG, "video failed", e); toast("Video could not start: ${e.message}"); null
     }
 
+    // ---------------------------------------------------------------- AR app windows
+
+    private val windowItem = CatalogItem("window", "Window", "▣", 1f, onWall = true)
+    private val pxPerMeter = 1500f
+
+    /** Opens a web app as a live window floating 1.2 m in front of you. Grab it to move it to a wall. */
+    private fun openWindow(app: WebApp) {
+        val frame = lastFrame ?: return
+        val session = sceneView.session ?: return
+        val wm = sceneView.viewNodeWindowManager ?: return
+        if (placed.count { it.web != null } >= 12) { toast("Max 12 windows open: close one first"); return }
+        val w = 1080; val h = 1350
+        val web = WebApps.webView(this, app).apply { layoutParams = FrameLayout.LayoutParams(w, h) }
+        val anchor = session.createAnchor(floatingScreenPose(frame, 1.2f).let {
+            // spread new windows a little so they don't stack exactly
+            val n = placed.count { p -> p.web != null }
+            it.compose(Pose.makeTranslation((n % 3 - 1) * 0.25f, (n / 3) * 0.1f, 0f))
+        })
+        val anchorNode = AnchorNode(sceneView.engine, anchor).apply {
+            visibleTrackingStates = setOf(TrackingState.TRACKING, TrackingState.PAUSED)
+            isEditable = false; isPositionEditable = false
+        }
+        sceneView.addChildNode(anchorNode)
+        val node = ViewNode2(engine = sceneView.engine, windowManager = wm, materialLoader = sceneView.materialLoader, view = web, unlit = true).apply {
+            pxPerUnits = pxPerMeter
+            rotation = Rotation(x = 90f)        // stand the panel up, facing you
+            position = Position(z = 0.03f)
+            isEditable = false
+        }
+        anchorNode.addChildNode(node)
+        val p = Placed(anchorNode, node, windowItem, web = web, webW = w, webH = h)
+        placed += p; select(p)
+        toast("${app.name} opened. Touch to use it, hold 0.6 s to move it, 2 fingers to resize")
+    }
+
+    /** Screen point -> (window, pixel x, pixel y) on that window's web page, nearest window first. */
+    private fun hitWindow(x: Float, y: Float): Triple<Placed, Float, Float>? {
+        val frame = lastFrame ?: return null
+        val view = FloatArray(16); val proj = FloatArray(16); val vp = FloatArray(16); val inv = FloatArray(16)
+        frame.camera.getViewMatrix(view, 0); frame.camera.getProjectionMatrix(proj, 0, 0.05f, 50f)
+        Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
+        if (!Matrix.invertM(inv, 0, vp, 0)) return null
+        val nx = 2f * x / sceneView.width - 1f; val ny = 1f - 2f * y / sceneView.height
+        fun unproject(z: Float): FloatArray { val o = FloatArray(4); Matrix.multiplyMV(o, 0, inv, 0, floatArrayOf(nx, ny, z, 1f), 0); return floatArrayOf(o[0] / o[3], o[1] / o[3], o[2] / o[3]) }
+        val a = unproject(-1f); val b = unproject(1f)
+        val dir = floatArrayOf(b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        var best: Triple<Placed, Float, Float>? = null; var bestT = Float.MAX_VALUE
+        for (p in placed) {
+            val web = p.web ?: continue
+            val pose = p.anchorNode.anchor.pose
+            val n = pose.zAxis; val ax = pose.xAxis; val ay = pose.yAxis
+            val c = p.content.worldPosition
+            val denom = dir[0] * n[0] + dir[1] * n[1] + dir[2] * n[2]
+            if (kotlin.math.abs(denom) < 1e-6f) continue
+            val t = ((c.x - a[0]) * n[0] + (c.y - a[1]) * n[1] + (c.z - a[2]) * n[2]) / denom
+            if (t <= 0f || t >= bestT) continue
+            val hx = a[0] + dir[0] * t - c.x; val hy = a[1] + dir[1] * t - c.y; val hz = a[2] + dir[2] * t - c.z
+            val lx = hx * ax[0] + hy * ax[1] + hz * ax[2]; val ly = hx * ay[0] + hy * ay[1] + hz * ay[2]
+            val s = p.content.scale.x
+            val hw = p.webW / pxPerMeter * s / 2f; val hh = p.webH / pxPerMeter * s / 2f
+            if (kotlin.math.abs(lx) <= hw && kotlin.math.abs(ly) <= hh) {
+                bestT = t
+                best = Triple(p, (lx / hw * 0.5f + 0.5f) * p.webW, (0.5f - ly / hh * 0.5f) * p.webH)
+            }
+        }
+        return best
+    }
+
+    private fun sendToWeb(web: WebView, action: Int, px: Float, py: Float, downAt: Long) {
+        val ev = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, px, py, 0)
+        web.dispatchTouchEvent(ev); ev.recycle()
+    }
+
     private fun select(p: Placed?) { selected = p }
 
     private fun removeSelected() {
         val p = selected ?: placed.lastOrNull() ?: return
         p.player?.release()
+        p.web?.destroy()
         sceneView.removeChildNode(p.anchorNode)
         p.anchorNode.anchor.detach()
         p.anchorNode.destroy()
@@ -398,13 +476,48 @@ class MainActivity : AppCompatActivity() {
     private var prevSpan = 0f
     private var prevAngle = 0f
 
+    private var webTouch: Placed? = null; private var webDownAt = 0L; private var longPress: Runnable? = null
     private var downX = 0f; private var downY = 0f; private var downTime = 0L; private var multi = false
 
     private fun onTouchLayer(e: MotionEvent): Boolean {
-        if (menu.isOpen || phoneMode) return false
+        if (menu.isOpen) return false
+        webTouch?.let { w ->
+            if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                // second finger: stop using the page, resize/rotate the window instead
+                sendToWeb(w.web!!, MotionEvent.ACTION_CANCEL, 0f, 0f, webDownAt); webTouch = null
+                longPress?.let { mainHandler.removeCallbacks(it) }
+            } else {
+                val hit = hitWindow(e.x, e.y)
+                val px = if (hit != null && hit.first === w) hit.second else 0f
+                val py = if (hit != null && hit.first === w) hit.third else 0f
+                if (hypot(e.x - downX, e.y - downY) > 15f) longPress?.let { mainHandler.removeCallbacks(it) }
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> if (hit?.first === w) sendToWeb(w.web!!, MotionEvent.ACTION_MOVE, px, py, webDownAt)
+                    MotionEvent.ACTION_UP -> { sendToWeb(w.web!!, MotionEvent.ACTION_UP, px, py, webDownAt); webTouch = null; longPress?.let { mainHandler.removeCallbacks(it) } }
+                    MotionEvent.ACTION_CANCEL -> { sendToWeb(w.web!!, MotionEvent.ACTION_CANCEL, px, py, webDownAt); webTouch = null }
+                }
+                return true
+            }
+        }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x; downY = e.y; downTime = e.eventTime; multi = false
+                val wh = hitWindow(e.x, e.y)
+                if (wh != null) {
+                    // touching a window: use the web page; hold still 0.6 s to pick the window up instead
+                    webTouch = wh.first; select(wh.first)
+                    webDownAt = SystemClock.uptimeMillis()
+                    sendToWeb(wh.first.web!!, MotionEvent.ACTION_DOWN, wh.second, wh.third, webDownAt)
+                    val target = wh.first
+                    longPress = Runnable {
+                        if (webTouch === target && !multi) {
+                            sendToWeb(target.web!!, MotionEvent.ACTION_CANCEL, 0f, 0f, webDownAt)
+                            webTouch = null; beginGrab(target); touchDragging = true
+                            toast("Moving window: drag it to a wall or anywhere")
+                        }
+                    }.also { mainHandler.postDelayed(it, 600) }
+                    return true
+                }
                 pickNearest(e.x, e.y, 180f)?.let { beginGrab(it); touchDragging = true }
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
