@@ -73,6 +73,7 @@ class RadialMenuView(context: Context, private val onAction: (String) -> Unit) :
             Entry("Smaller", "⤡") { onAction("smaller") },
             Entry("Rotate", "↻") { onAction("rotate") },
             Entry("Delete", "✕") { onAction("delete") },
+            Entry("Phone", "📱") { onAction("phone"); close() },
             Entry("More", "…") { show(more, "MORE") },
         )
         current = main

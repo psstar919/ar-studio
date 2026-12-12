@@ -7,6 +7,14 @@
     <uses-feature android:name="android.hardware.camera.ar" android:required="true" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
 
+    <!-- to show the phone's own apps on the palm -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:label="3D Universe AR"
         android:icon="@android:drawable/ic_menu_view"

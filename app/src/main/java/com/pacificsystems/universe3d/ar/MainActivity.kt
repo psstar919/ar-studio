@@ -56,6 +56,9 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var sceneView: ARSceneView
     private lateinit var handOverlay: HandOverlayView
+    private lateinit var palmPhone: PalmPhoneView
+    private lateinit var phoneButton: TextView
+    private var phoneMode = false
     private lateinit var menu: RadialMenuView
     private lateinit var status: TextView
     private var hands: HandTracker? = null
@@ -91,6 +94,8 @@ class MainActivity : AppCompatActivity() {
 
         handOverlay = HandOverlayView(this)
         root.addView(handOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        palmPhone = PalmPhoneView(this).apply { visibility = View.GONE }
+        root.addView(palmPhone, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
         status = TextView(this).apply {
             setTextColor(Color.rgb(120, 230, 255)); textSize = 15f; gravity = Gravity.CENTER
@@ -104,6 +109,12 @@ class MainActivity : AppCompatActivity() {
 
         menu = RadialMenuView(this, ::onMenu)
         root.addView(menu, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        phoneButton = TextView(this).apply {
+            text = "📱"; textSize = 30f; gravity = Gravity.CENTER
+            setBackgroundColor(Color.argb(150, 0, 25, 35)); setPadding(30, 20, 30, 20)
+            setOnClickListener { togglePhoneMode() }
+        }
+        root.addView(phoneButton, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply { setMargins(30, 0, 0, 260) })
         setContentView(root)
 
         configureAr()
@@ -402,7 +413,17 @@ class MainActivity : AppCompatActivity() {
     private var palmStart = PointF()
     private var handPinching = false
 
+    private fun togglePhoneMode() {
+        phoneMode = !phoneMode
+        palmPhone.visibility = if (phoneMode) View.VISIBLE else View.GONE
+        handOverlay.visibility = if (phoneMode) View.GONE else View.VISIBLE
+        if (phoneMode) { menu.close(); endGrab(); handPinching = false }
+        phoneButton.setBackgroundColor(if (phoneMode) Color.argb(200, 20, 140, 180) else Color.argb(150, 0, 25, 35))
+        toast(if (phoneMode) "Phone on palm: show your open palm. Thumb on a finger joint opens the app" else "Phone on palm OFF")
+    }
+
     private fun onHand(pts: List<PointF>?, gesture: HandGesture) {
+        if (phoneMode) { palmPhone.update(pts); return }
         handOverlay.update(pts, gesture)
         menu.handStatus = when {
             hands?.isReady != true -> "Hand tracking starting…"
@@ -470,6 +491,7 @@ class MainActivity : AppCompatActivity() {
             action == "play" -> selected?.player?.let { if (it.isPlaying) it.pause() else it.start() }
             action == "delete" -> removeSelected()
             action == "clear" -> clearAll()
+            action == "phone" -> togglePhoneMode()
             action == "grid" -> { gridVisible = !gridVisible; sceneView.planeRenderer.isVisible = gridVisible }
             action == "occlusion" -> {
                 val cs = sceneView.cameraStream ?: return
