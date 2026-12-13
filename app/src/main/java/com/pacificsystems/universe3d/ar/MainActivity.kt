@@ -76,7 +76,9 @@ class MainActivity : AppCompatActivity() {
 
     private class Placed(val anchorNode: AnchorNode, val content: Node, val item: CatalogItem, val player: MediaPlayer? = null,
                          val web: WebView? = null, val webW: Int = 0, val webH: Int = 0,
-                         val shot: Bitmap? = null, val videoView: android.view.TextureView? = null)
+                         val shot: Bitmap? = null, val videoView: android.view.TextureView? = null) {
+        var floating = web != null          // floating windows keep turning to face you; pinned ones stay
+    }
     private val placed = mutableListOf<Placed>()
     private var selected: Placed? = null
 
@@ -174,6 +176,7 @@ class MainActivity : AppCompatActivity() {
     private fun onFrame(frame: Frame) {
         lastFrame = frame
         sceneView.cameraStream?.let { cs -> if (!occlusionUserOff && !cs.isDepthOcclusionEnabled) cs.isDepthOcclusionEnabled = true }
+        faceWindowsToCamera(frame)
         val tracking = frame.camera.trackingState == TrackingState.TRACKING
         status.text = when {
             !tracking -> "Move the phone slowly to scan the room"
@@ -425,6 +428,21 @@ class MainActivity : AppCompatActivity() {
         val p = Placed(anchorNode, node, windowItem, web = web, webW = w, webH = h, shot = shot)
         placed += p; select(p)
         toast("${app.name} opened. Touch to use it, hold 0.6 s to move it, 2 fingers to resize")
+    }
+
+    /** Floating windows slowly turn to face you, so you never see them from behind (mirrored). */
+    private fun faceWindowsToCamera(frame: Frame) {
+        val cam = frame.camera.pose
+        for (p in placed) {
+            if (!p.floating || p === grabbing) continue
+            val wp = p.content.worldPosition
+            val n = floatArrayOf(cam.tx() - wp.x, 0f, cam.tz() - wp.z)
+            if (n[0] * n[0] + n[2] * n[2] < 1e-4f) continue
+            val q = uprightPose(floatArrayOf(wp.x, wp.y, wp.z), n).rotationQuaternion
+            val cur = p.content.worldQuaternion
+            val sm = qSlerp(floatArrayOf(cur.x, cur.y, cur.z, cur.w), q, 0.15f)
+            p.content.worldQuaternion = dev.romainguy.kotlin.math.Quaternion(sm[0], sm[1], sm[2], sm[3])
+        }
     }
 
     private var refreshing = false
@@ -750,6 +768,7 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) { Log.w(TAG, "re-anchor failed", e); null }
         if (newAnchor == null) { g.content.position = Position(); return }
         g.anchorNode.anchor = newAnchor
+        if (g.web != null) { g.floating = !isWallHit(hit); if (!g.floating) g.content.worldQuaternion = dev.romainguy.kotlin.math.Quaternion(newAnchor.pose.qx(), newAnchor.pose.qy(), newAnchor.pose.qz(), newAnchor.pose.qw()) }
         try { old.detach() } catch (_: Exception) {}
         g.content.position = Position()
         if (!g.item.onWall) g.content.worldQuaternion = rot

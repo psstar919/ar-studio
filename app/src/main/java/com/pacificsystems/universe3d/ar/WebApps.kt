@@ -73,7 +73,8 @@ object WebApps {
             }
         }
         webChromeClient = WebChromeClient()
-        setBackgroundColor(Color.WHITE)
-        loadUrl(app.url)
+        setBackgroundColor(Color.rgb(18, 22, 28))
+        loadDataWithBaseURL(null, "<html><body style='background:#12161c;color:#7fe3ff;font:48px sans-serif;display:flex;align-items:center;justify-content:center;height:100vh'>Loading ${app.name}…</body></html>", "text/html", "utf-8", null)
+        postDelayed({ loadUrl(app.url) }, 300)
     }
 }
