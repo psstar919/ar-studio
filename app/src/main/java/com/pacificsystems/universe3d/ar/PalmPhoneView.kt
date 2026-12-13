@@ -134,6 +134,8 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
     }
 
     private var swipeAnim = 0f
+    private var lastTip = PointF()
+    private var pageChangedAt = 0L
     private var swipeStartX = Float.NaN; private var swipeStartT = 0L; private var swipeLastX = 0f
 
     /** Finger sliding sideways across the palm = next / previous page. */
@@ -149,6 +151,7 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
         if (kotlin.math.abs(dx) > W * 0.35f && now - lastFired > 500) {
             lastFired = now
             if (dx < 0) { page = (page + 1) % pageCount; swipeAnim = 0.6f } else { page = (page - 1 + pageCount) % pageCount; swipeAnim = -0.6f }
+            pageChangedAt = now
             swipeStartX = Float.NaN; hover = NONE
         }
     }
@@ -163,9 +166,12 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
         if (target == NONE && hypot(p[4].x - p[8].x, p[4].y - p[8].y) / palm < 0.22f) target = NEXT
         if (target == NONE && hypot(p[4].x - p[20].x, p[4].y - p[20].y) / palm < 0.22f) target = PREV
         val now = SystemClock.uptimeMillis()
-        if (target != hover) { hover = target; hoverSince = now; return }
+        val tip = pointer ?: p[4]
+        val still = hypot(tip.x - lastTip.x, tip.y - lastTip.y) < palm * 0.06f
+        lastTip = PointF(tip.x, tip.y)
+        if (target != hover || !still || now - pageChangedAt < 1000) { hover = target; hoverSince = now; return }
         if (!swipeStartX.isNaN() && kotlin.math.abs(swipeLastX - swipeStartX) > W * 0.12f) { hoverSince = now; return }
-        val dwell = if (byPointer) 400 else 550
+        val dwell = if (byPointer) 600 else 700
         if (hover != NONE && now - hoverSince > dwell && now - lastFired > 1000) {
             lastFired = now; hoverSince = now
             when (hover) {
