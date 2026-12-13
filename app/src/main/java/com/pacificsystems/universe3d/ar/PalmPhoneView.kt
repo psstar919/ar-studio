@@ -156,6 +156,17 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
         }
     }
 
+    /** Finger tap on the phone screen over a palm icon. */
+    fun tapAt(x: Float, y: Float): Boolean {
+        if (pts == null || !haveCorners) return false
+        return when (val t = targetAt(PointF(x, y))) {
+            NONE -> false
+            NEXT -> { page = (page + 1) % pageCount; true }
+            PREV -> { page = (page - 1 + pageCount) % pageCount; true }
+            else -> { tileAt(t)?.web?.let(onOpenWeb); true }
+        }
+    }
+
     private fun handleThumb(p: List<PointF>) {
         handleSwipe(pointer ?: p[4])
         val palm = hypot(p[0].x - p[9].x, p[0].y - p[9].y).coerceAtLeast(1f)

@@ -11,8 +11,8 @@ android {
         applicationId = "com.pacificsystems.universe3d.ar"
         minSdk = 26
         targetSdk = 34
-        versionCode = 18
-        versionName = "0.7.3"
+        versionCode = 19
+        versionName = "0.8.0"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
@@ -31,7 +31,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    androidResources { noCompress += listOf("glb", "task", "filamat", "ktx") }
+    androidResources { noCompress += listOf("glb", "task", "filamat", "ktx", "mp4") }
 }
 
 dependencies {

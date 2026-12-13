@@ -112,7 +112,7 @@ class MainActivity : AppCompatActivity() {
 
         handOverlay = HandOverlayView(this)
         root.addView(handOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        palmPhone = PalmPhoneView(this, onOpenWeb = { app -> openWindow(app) }, windowCount = { placed.count { it.web != null } }).apply { visibility = View.GONE }
+        palmPhone = PalmPhoneView(this, onOpenWeb = { app -> openWindow(app); setPalm(false) }, windowCount = { placed.count { it.web != null } }).apply { visibility = View.GONE }
         root.addView(palmPhone, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
         status = TextView(this).apply {
@@ -129,7 +129,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(menu, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         phoneButton = TextView(this).apply {
             text = "📱"; textSize = 30f; gravity = Gravity.CENTER
-            setBackgroundColor(Color.argb(150, 0, 25, 35)); setPadding(30, 20, 30, 20)
+            setBackgroundColor(Color.argb(200, 20, 140, 180)); setPadding(30, 20, 30, 20)
             setOnClickListener { togglePhoneMode() }
         }
         root.addView(phoneButton, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply { setMargins(30, 0, 0, 260) })
@@ -149,6 +149,10 @@ class MainActivity : AppCompatActivity() {
         root.addView(toolbar, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { setMargins(0, 0, 0, 40) })
         setContentView(root)
 
+        val intro = IntroView(this) { }
+        root.addView(intro, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        intro.postDelayed({ root.removeView(intro); showGestureHelp(root) }, 3300)
+
         configureAr()
         hands = HandTracker(this) { pts, gesture -> runOnUiThread { try { onHand(pts, gesture) } catch (e: Exception) { Log.e(TAG, "hand", e) } } }
     }
@@ -166,16 +170,15 @@ class MainActivity : AppCompatActivity() {
             config.depthMode = if (session.isDepthModeSupported(Config.DepthMode.AUTOMATIC))
                 Config.DepthMode.AUTOMATIC else Config.DepthMode.DISABLED                // hand in front of objects
         }
-        cameraStream?.isDepthOcclusionEnabled = true
 
         onSessionUpdated = { _, frame -> try { onFrame(frame) } catch (e: Exception) { Log.e(TAG, "frame", e) } }
 
     }
 
-    private var occlusionUserOff = false
+    private var occlusionOn = false
     private fun onFrame(frame: Frame) {
         lastFrame = frame
-        sceneView.cameraStream?.let { cs -> if (!occlusionUserOff && !cs.isDepthOcclusionEnabled) cs.isDepthOcclusionEnabled = true }
+        sceneView.cameraStream?.let { cs -> if (cs.isDepthOcclusionEnabled != occlusionOn) cs.isDepthOcclusionEnabled = occlusionOn }
         faceWindowsToCamera(frame)
         val tracking = frame.camera.trackingState == TrackingState.TRACKING
         status.text = when {
@@ -359,7 +362,9 @@ class MainActivity : AppCompatActivity() {
         val tv = android.view.TextureView(this).apply { layoutParams = FrameLayout.LayoutParams(w, h) }
         webHost.addView(tv)
         val player = MediaPlayer().apply {
-            setDataSource(Catalog.videoUrl); isLooping = true
+            val afd = assets.openFd("video/demo.mp4")
+            setDataSource(afd.fileDescriptor, afd.startOffset, afd.length); afd.close()
+            isLooping = true
             setOnPreparedListener { it.start() }
             setOnErrorListener { _, what, extra -> Log.w(TAG, "video error $what/$extra"); runOnUiThread { toast("Video error $what") }; true }
         }
@@ -482,9 +487,11 @@ class MainActivity : AppCompatActivity() {
         var best: Triple<Placed, Float, Float>? = null; var bestT = Float.MAX_VALUE
         for (p in placed) {
             val web = p.web ?: continue
-            val pose = p.anchorNode.anchor.pose
-            val n = pose.zAxis; val ax = pose.xAxis; val ay = pose.yAxis
-            val c = p.content.worldPosition
+            val q = p.content.worldQuaternion
+            val qp = Pose(floatArrayOf(0f, 0f, 0f), floatArrayOf(q.x, q.y, q.z, q.w))
+            val n = qp.zAxis; val ax = qp.xAxis; val ay = qp.yAxis
+            val c0 = p.content.worldPosition
+            val c = Position(c0.x + n[0] * 0.03f, c0.y + n[1] * 0.03f, c0.z + n[2] * 0.03f)
             val denom = dir[0] * n[0] + dir[1] * n[1] + dir[2] * n[2]
             if (kotlin.math.abs(denom) < 1e-6f) continue
             val t = ((c.x - a[0]) * n[0] + (c.y - a[1]) * n[1] + (c.z - a[2]) * n[2]) / denom
@@ -555,11 +562,44 @@ class MainActivity : AppCompatActivity() {
 
     // ---- shared grab / move (used by hand pinch and by finger touch)
 
-    private fun beginGrab(p: Placed) { grabbing = p; lastGrabHit = null; grabHandQ = null; grabObjQ = null; select(p) }
+    private fun beginGrab(p: Placed) {
+        grabbing = p; lastGrabHit = null; grabHandQ = null; grabObjQ = null; select(p)
+        lastFrame?.camera?.pose?.let { c -> val w = p.content.worldPosition; grabDist = hypot(hypot(w.x - c.tx(), w.y - c.ty()), w.z - c.tz()).coerceIn(0.4f, 4f) }
+    }
 
+    /** Ray from the camera through a screen point: (ox, oy, oz, dx, dy, dz), direction normalised. */
+    private fun screenRay(frame: Frame, x: Float, y: Float): FloatArray? {
+        val view = FloatArray(16); val proj = FloatArray(16); val vp = FloatArray(16); val inv = FloatArray(16)
+        frame.camera.getViewMatrix(view, 0); frame.camera.getProjectionMatrix(proj, 0, 0.05f, 50f)
+        Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
+        if (!Matrix.invertM(inv, 0, vp, 0)) return null
+        val nx = 2f * x / sceneView.width - 1f; val ny = 1f - 2f * y / sceneView.height
+        fun un(z: Float): FloatArray { val o = FloatArray(4); Matrix.multiplyMV(o, 0, inv, 0, floatArrayOf(nx, ny, z, 1f), 0); return floatArrayOf(o[0] / o[3], o[1] / o[3], o[2] / o[3]) }
+        val a = un(-1f); val b = un(1f)
+        val d = floatArrayOf(b[0] - a[0], b[1] - a[1], b[2] - a[2]); val l = kotlin.math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+        return floatArrayOf(a[0], a[1], a[2], d[0] / l, d[1] / l, d[2] / l)
+    }
+
+    private var grabDist = 1.5f
     private fun moveGrab(x: Float, y: Float) {
         val g = grabbing ?: return
         val frame = lastFrame ?: return
+        if (g.web != null) {
+            // screens: follow your finger in the air at the same distance; snap to a wall when you point at one close by
+            val wall = hitSurface(frame, x, y, true)
+            val cam = frame.camera.pose
+            if (wall != null && wall.distance < grabDist + 0.4f) {
+                lastGrabHit = wall; val hp = wall.hitPose
+                g.content.worldPosition = Position(hp.tx(), hp.ty(), hp.tz())
+            } else {
+                lastGrabHit = null
+                val ray = screenRay(frame, x, y) ?: return
+                val cur = g.content.worldPosition
+                val tx = ray[0] + ray[3] * grabDist; val ty = ray[1] + ray[4] * grabDist; val tz = ray[2] + ray[5] * grabDist
+                g.content.worldPosition = Position(cur.x + (tx - cur.x) * 0.35f, cur.y + (ty - cur.y) * 0.35f, cur.z + (tz - cur.z) * 0.35f)
+            }
+            return
+        }
         hitSurface(frame, x, y, g.item.onWall)?.let { hit ->
             lastGrabHit = hit
             val hp = hit.hitPose
@@ -576,6 +616,7 @@ class MainActivity : AppCompatActivity() {
     private var prevSpan = 0f
     private var prevAngle = 0f
 
+    private var resizing: Placed? = null; private var resizeCenter = PointF(); private var resizeD0 = 1f; private var resizeS0 = 1f
     private var webTouch: Placed? = null; private var webDownAt = 0L; private var longPress: Runnable? = null
     private var downX = 0f; private var downY = 0f; private var downTime = 0L; private var multi = false
 
@@ -583,6 +624,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun touchLayerImpl(e: MotionEvent): Boolean {
         if (menu.isOpen) return false
+        resizing?.let { r ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    val d = hypot(e.x - resizeCenter.x, e.y - resizeCenter.y)
+                    r.content.scale = Scale((resizeS0 * d / resizeD0).coerceIn(0.15f, 3f))
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> resizing = null
+            }
+            return true
+        }
         webTouch?.let { w ->
             if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
                 // second finger: stop using the page, resize/rotate the window instead
@@ -604,8 +655,18 @@ class MainActivity : AppCompatActivity() {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x; downY = e.y; downTime = e.eventTime; multi = false
+                if (palmShown && palmPhone.tapAt(e.x, e.y)) return true
                 val wh = hitWindow(e.x, e.y)
                 if (wh != null) {
+                    val fx = wh.second / wh.first.webW; val fy = wh.third / wh.first.webH
+                    val nearCorner = (fx < 0.14f || fx > 0.86f) && (fy < 0.12f || fy > 0.88f)
+                    if (nearCorner) {
+                        // stretch from a corner: distance from the screen's centre sets its size
+                        resizing = wh.first; select(wh.first)
+                        val c = screenOf(wh.first) ?: PointF(e.x, e.y)
+                        resizeCenter = c; resizeD0 = hypot(e.x - c.x, e.y - c.y).coerceAtLeast(20f); resizeS0 = wh.first.content.scale.x
+                        return true
+                    }
                     // touching a window: use the web page; hold still 0.6 s to pick the window up instead
                     webTouch = wh.first; select(wh.first)
                     webDownAt = SystemClock.uptimeMillis()
@@ -669,94 +730,144 @@ class MainActivity : AppCompatActivity() {
 
     private object Mathf { fun deltaAngle(a: Float, b: Float): Float { var d = (b - a) % 360f; if (d > 180f) d -= 360f; if (d < -180f) d += 360f; return d } }
 
+    private var autoPalm = true
     private fun togglePhoneMode() {
-        phoneMode = !phoneMode
-        palmPhone.visibility = if (phoneMode) View.VISIBLE else View.GONE
-        handOverlay.visibility = if (phoneMode) View.GONE else View.VISIBLE
-        if (phoneMode) { menu.close(); endGrab(); handPinching = false }
-        phoneButton.setBackgroundColor(if (phoneMode) Color.argb(200, 20, 140, 180) else Color.argb(150, 0, 25, 35))
-        toast(if (phoneMode) "Phone on palm: open palm to the camera. Point at an app with your other hand, or use your thumb" else "Phone on palm OFF")
+        autoPalm = !autoPalm
+        if (!autoPalm) setPalm(false)
+        phoneButton.setBackgroundColor(if (autoPalm) Color.argb(200, 20, 140, 180) else Color.argb(150, 0, 25, 35))
+        toast(if (autoPalm) "Palm apps ON: open your palm to the camera" else "Palm apps OFF")
     }
 
+    // ---- gesture state
+    private var palmShown = false
+    private var gestureSince = 0L
+    private var gestureHeld = HandGesture.NONE
+    private var gestureFired = false
+    private var twoHandRef = -1f; private var twoHandAngle = 0f
+    private var pointTarget: Placed? = null; private var pointSince = 0L; private var pointPx = PointF()
+
+    private fun setPalm(show: Boolean) {
+        if (show == palmShown) return
+        palmShown = show
+        palmPhone.visibility = if (show) View.VISIBLE else View.GONE
+        handOverlay.showSkeleton = !show
+    }
+
+    /**
+     * GESTURES
+     *  open palm (hold)           -> your apps appear on the palm  (📱 button turns this on / off)
+     *  pinch thumb + index        -> grab / move / turn objects and screens
+     *  pinch with BOTH hands      -> stretch (resize) and rotate the selected thing
+     *  point index finger + hold  -> laser tap on a screen (touch it from far away)
+     *  fist (hold 0.7 s)          -> close palm apps, let go of everything
+     *  thumbs up (hold 0.7 s)     -> place the current item in front of you
+     */
     private fun onHand(pts: List<PointF>?, gesture: HandGesture) {
-        if (phoneMode) { palmPhone.update(pts, hands?.secondHand); return }
-        handOverlay.update(pts, gesture)
+        val h = hands
+        handOverlay.update(pts, gesture, h?.handImage, h?.handImageMap ?: FloatArray(6), h?.rawHands ?: emptyList())
+        val now = SystemClock.uptimeMillis()
         menu.handStatus = when {
-            hands?.isReady != true -> "Hand tracking starting…"
+            h?.isReady != true -> "Hand tracking starting…"
             pts == null -> "Show your hand behind the phone"
-            handPinching -> "Hand: holding"
-            else -> "Hand: ${gesture.name.lowercase().replace('_', ' ')}"
+            handPinching -> "Holding"
+            else -> gesture.name.lowercase().replace('_', ' ')
         }
         if (pts == null) {
             if (handPinching) { handPinching = false; endGrab() }
-            prevGesture = HandGesture.NONE; palmSince = 0
-            if (menu.isOpen) { if (handGoneSince == 0L) handGoneSince = SystemClock.uptimeMillis() else if (SystemClock.uptimeMillis() - handGoneSince > 1500) menu.close() }
+            prevGesture = HandGesture.NONE; handOverlay.pointer = null; twoHandRef = -1f
+            if (palmShown) { if (handGoneSince == 0L) handGoneSince = now else if (now - handGoneSince > 900) setPalm(false) }
             return
         }
         handGoneSince = 0L
+        if (gesture != gestureHeld) { gestureHeld = gesture; gestureSince = now; gestureFired = false }
+        val held = now - gestureSince
+        prevGesture = gesture
 
-        val palm = PointF((pts[0].x + pts[5].x + pts[9].x + pts[17].x) / 4f, (pts[0].y + pts[5].y + pts[9].y + pts[17].y) / 4f)
         val pinchPoint = PointF((pts[4].x + pts[8].x) / 2f, (pts[4].y + pts[8].y) / 2f)
         val palmSize = hypot(pts[0].x - pts[9].x, pts[0].y - pts[9].y).coerceAtLeast(1f)
         val pinchRatio = hypot(pts[4].x - pts[8].x, pts[4].y - pts[8].y) / palmSize
-        val started = gesture != prevGesture
-        prevGesture = gesture
 
-        if (menu.isOpen) {
-            menu.followPalm(palm)
-            if (started) menu.onGesture(gesture)
+        // ---- palm apps
+        if (autoPalm && !handPinching && gesture == HandGesture.OPEN_PALM && held > 300) setPalm(true)
+        if (palmShown) {
+            if (gesture == HandGesture.FIST && held > 500) { setPalm(false); return }
+            palmPhone.update(pts, h?.secondHand)
             return
         }
 
-        // Grab = thumb + index pinch, with hysteresis (start < 0.30, release > 0.50) so it never flickers.
-        val twist = Math.toDegrees(kotlin.math.atan2((pts[17].y - pts[5].y).toDouble(), (pts[17].x - pts[5].x).toDouble())).toFloat()
-        if (!handPinching && pinchRatio < 0.30f) {
-            val p = pickNearest(pinchPoint.x, pinchPoint.y, 320f)
-            if (p != null) { handPinching = true; beginGrab(p); grabTwist = twist }
-        } else if (handPinching && pinchRatio > 0.50f) {
-            handPinching = false; endGrab()
+        // ---- two-hand stretch / rotate
+        val other = h?.secondHand
+        if (other != null && selected != null) {
+            val p2 = hypot(other[4].x - other[8].x, other[4].y - other[8].y) / hypot(other[0].x - other[9].x, other[0].y - other[9].y).coerceAtLeast(1f)
+            if (pinchRatio < 0.32f && p2 < 0.32f) {
+                val a = pinchPoint; val b = PointF((other[4].x + other[8].x) / 2f, (other[4].y + other[8].y) / 2f)
+                val d = hypot(a.x - b.x, a.y - b.y); val ang = Math.toDegrees(kotlin.math.atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())).toFloat()
+                if (twoHandRef > 0f) { scaleSelected(d / twoHandRef); rotateSelected(-Mathf.deltaAngle(twoHandAngle, ang)) }
+                twoHandRef = d; twoHandAngle = ang
+                if (handPinching) { handPinching = false; grabbing = null }
+                menu.handStatus = "Two-hand stretch"
+                return
+            }
         }
+        twoHandRef = -1f
+
+        // ---- grab (thumb + index pinch) with hysteresis
+        if (!handPinching && pinchRatio < 0.30f) {
+            val p = pickNearest(pinchPoint.x, pinchPoint.y, 320f) ?: hitWindow(pinchPoint.x, pinchPoint.y)?.first
+            if (p != null) { handPinching = true; beginGrab(p) }
+        } else if (handPinching && pinchRatio > 0.50f) { handPinching = false; endGrab() }
         if (handPinching) {
             moveGrab(pinchPoint.x, pinchPoint.y)
-            // object follows your hand's full 3D rotation (twist = 360 turn, tilt = flat / upright)
-            val g = grabbing
-            val world = hands?.mainWorld
-            val cam = lastFrame?.camera?.pose
+            val g = grabbing; val world = h?.mainWorld; val cam = lastFrame?.camera?.pose
             if (g != null && world != null && cam != null && !g.item.onWall) {
                 handWorldQuat(world, cam)?.let { hq ->
                     if (grabHandQ == null) { grabHandQ = hq; val oq = g.content.worldQuaternion; grabObjQ = floatArrayOf(oq.x, oq.y, oq.z, oq.w) }
-                    val delta = qMul(hq, qInv(grabHandQ!!))
-                    val target = qMul(delta, grabObjQ!!)
+                    val target = qMul(qMul(hq, qInv(grabHandQ!!)), grabObjQ!!)
                     val cur = g.content.worldQuaternion
                     val sm = qSlerp(floatArrayOf(cur.x, cur.y, cur.z, cur.w), target, 0.35f)
                     g.content.worldQuaternion = dev.romainguy.kotlin.math.Quaternion(sm[0], sm[1], sm[2], sm[3])
                 }
             }
-            palmSince = 0; return
+            return
         }
 
-        // Resize = thumb + middle finger pinch, move hand up (bigger) / down (smaller)
-        val midRatio = hypot(pts[4].x - pts[12].x, pts[4].y - pts[12].y) / palmSize
-        if (selected != null && midRatio < 0.28f && pinchRatio > 0.45f) {
-            if (scaleRefY < 0f) scaleRefY = pinchPoint.y
-            val dy = (scaleRefY - pts[12].y) / palmSize
-            if (kotlin.math.abs(dy) > 0.04f) { scaleSelected(1f + dy * 0.25f); scaleRefY = pts[12].y }
-            menu.handStatus = "Hand: resizing (move up / down)"
-            palmSince = 0; return
-        } else scaleRefY = -1f
+        // ---- point: laser tap on screens
+        if (gesture == HandGesture.POINT) {
+            val tip = pts[8]
+            handOverlay.pointer = tip
+            val hit = hitWindow(tip.x, tip.y)
+            if (hit == null || hit.first !== pointTarget || hypot(hit.second - pointPx.x, hit.third - pointPx.y) > 40f) {
+                pointTarget = hit?.first; pointSince = now; pointPx = PointF(hit?.second ?: 0f, hit?.third ?: 0f)
+            }
+            val prog = if (pointTarget != null) ((now - pointSince) / 900f).coerceIn(0f, 1f) else 0f
+            handOverlay.pointerProgress = prog
+            if (prog >= 1f && hit != null) {
+                val web = hit.first.web!!; val t0 = SystemClock.uptimeMillis()
+                sendToWeb(web, MotionEvent.ACTION_DOWN, hit.second, hit.third, t0)
+                sendToWeb(web, MotionEvent.ACTION_UP, hit.second, hit.third, t0)
+                select(hit.first); pointSince = now + 600
+            }
+            return
+        } else { handOverlay.pointer = null; pointTarget = null }
 
-        // Menu = open palm held still for 0.6 s (so reaching for things does not open it)
-        val spread = hypot(pts[8].x - pts[20].x, pts[8].y - pts[20].y) / palmSize
-        if (false && gesture == HandGesture.OPEN_PALM && spread > 0.95f) {
-            val now = android.os.SystemClock.uptimeMillis()
-            if (palmSince == 0L || hypot(palm.x - palmStart.x, palm.y - palmStart.y) > palmSize * 0.6f) { palmSince = now; palmStart = palm }
-            else if (now - palmSince > 1500) { palmSince = 0; menu.open(palm) }
-        } else palmSince = 0
+        // ---- fist: let go / deselect
+        if (gesture == HandGesture.FIST && held > 700 && !gestureFired) { gestureFired = true; select(null); toast("Released") }
+        // ---- thumbs up: place current item in front of you
+        if (gesture == HandGesture.THUMBS_UP && held > 700 && !gestureFired) { gestureFired = true; pendingCenterPlace = true; toast("Placing ${nextItem.label}") }
     }
 
     private fun endGrab() {
         val g = grabbing ?: return
         grabbing = null
+        if (g.web != null && lastGrabHit == null) {
+            val session = sceneView.session ?: return
+            val w = g.content.worldPosition; val q = g.content.worldQuaternion
+            val a = try { session.createAnchor(Pose(floatArrayOf(w.x, w.y, w.z), floatArrayOf(q.x, q.y, q.z, q.w))) } catch (e: Exception) { null } ?: return
+            val old = g.anchorNode.anchor
+            g.anchorNode.anchor = a; try { old.detach() } catch (_: Exception) {}
+            g.content.position = Position(); g.content.worldQuaternion = q; g.floating = true
+            return
+        }
         val hit = lastGrabHit ?: return
         lastGrabHit = null
         val session = sceneView.session ?: return
@@ -793,11 +904,21 @@ class MainActivity : AppCompatActivity() {
             action == "grid" -> { gridVisible = !gridVisible; sceneView.planeRenderer.isVisible = gridVisible }
             action == "occlusion" -> {
                 val cs = sceneView.cameraStream ?: return
-                cs.isDepthOcclusionEnabled = !cs.isDepthOcclusionEnabled
-                occlusionUserOff = !cs.isDepthOcclusionEnabled
-                toast("Hand-in-front (depth) ${if (cs.isDepthOcclusionEnabled) "ON" else "OFF"}")
+                occlusionOn = !occlusionOn; cs.isDepthOcclusionEnabled = occlusionOn
+                toast("Room depth ${if (occlusionOn) "ON (objects hide behind real things)" else "OFF"}")
             }
         }
+    }
+
+    private fun showGestureHelp(root: FrameLayout) {
+        val help = TextView(this).apply {
+            text = "✋ Open palm: your apps\n🤏 Pinch: grab, move, turn\n🤏🤏 Both hands pinch: stretch\n☝ Point + hold: tap a screen\n✊ Fist: close / let go\n👍 Thumbs up: place here\n▢ Drag a screen corner: resize"
+            setTextColor(Color.rgb(140, 235, 255)); textSize = 15f; setLineSpacing(8f, 1f)
+            setBackgroundColor(Color.argb(170, 0, 18, 28)); setPadding(40, 30, 40, 30)
+        }
+        root.addView(help, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+        help.setOnClickListener { root.removeView(help) }
+        help.postDelayed({ root.removeView(help) }, 7000)
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()

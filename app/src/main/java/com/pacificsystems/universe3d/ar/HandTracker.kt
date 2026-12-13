@@ -16,7 +16,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.hypot
 
-enum class HandGesture { NONE, OPEN_PALM, FIST, PINCH_INDEX, PINCH_MIDDLE, PINCH_RING, PINCH_LITTLE }
+enum class HandGesture { NONE, OPEN_PALM, FIST, PINCH_INDEX, PINCH_MIDDLE, PINCH_RING, PINCH_LITTLE, POINT, THUMBS_UP }
 
 /**
  * On-device hand tracking (MediaPipe Hand Landmarker, free, no internet needed).
@@ -32,7 +32,13 @@ class HandTracker(context: Context, private val listener: (points: List<PointF>?
     @Volatile var origin = PointF(); @Volatile var axisX = PointF(); @Volatile var axisY = PointF()
 
     private var yBuf = ByteArray(0); private var uBuf = ByteArray(0); private var vBuf = ByteArray(0)
-    private var bitmap: Bitmap? = null; private var argb = IntArray(0)
+    private val bitmaps = arrayOfNulls<Bitmap>(2); private var bufIdx = 0; private var argb = IntArray(0)
+    private var pendingMap = FloatArray(6)
+    /** Camera image used for the last result, and its image-normalised -> screen map (ox, oy, ax, ay, bx, by). */
+    @Volatile var handImage: Bitmap? = null
+    @Volatile var handImageMap = FloatArray(6)
+    /** Unfiltered hand points matching handImage (for the cutout). */
+    @Volatile var rawHands: List<List<PointF>> = emptyList()
 
     // gesture smoothing
     private var candidate = HandGesture.NONE; private var candidateFrames = 0
@@ -71,6 +77,7 @@ class HandTracker(context: Context, private val listener: (points: List<PointF>?
     /** Call from the AR frame callback. Copies the camera image and returns at once. */
     fun submit(image: Image) {
         if (landmarker == null || !busy.compareAndSet(false, true)) { image.close(); return }
+        pendingMap = floatArrayOf(origin.x, origin.y, axisX.x, axisX.y, axisY.x, axisY.y)
         val w = image.width; val h = image.height
         try {
             val y = image.planes[0]; val u = image.planes[1]; val v = image.planes[2]
@@ -104,19 +111,24 @@ class HandTracker(context: Context, private val listener: (points: List<PointF>?
                     argb[j * w + i] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
                 }
             }
-            val bmp = bitmap?.takeIf { it.width == w && it.height == h } ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bitmap = it }
+            bufIdx = 1 - bufIdx
+            val bmp = bitmaps[bufIdx]?.takeIf { it.width == w && it.height == h } ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bitmaps[bufIdx] = it }
             bmp.setPixels(argb, 0, w, 0, 0, w, h)
+            pendingBmp = bmp; pendingMapUsed = pendingMap.copyOf()
             landmarker?.detectAsync(BitmapImageBuilder(bmp).build(), SystemClock.uptimeMillis())
         } catch (e: Exception) {
             Log.e(TAG, "detect failed", e); busy.set(false)
         }
     }
 
+    @Volatile private var pendingBmp: Bitmap? = null; private var pendingMapUsed = FloatArray(6)
+
     private fun onResult(result: HandLandmarkerResult) {
         busy.set(false)
+        handImage = pendingBmp; handImageMap = pendingMapUsed
         val all = result.landmarks().filter { it.size >= 21 }
         if (all.isEmpty()) {
-            filters.forEach { it.reset() }; filters2.forEach { it.reset() }; secondHand = null
+            filters.forEach { it.reset() }; filters2.forEach { it.reset() }; secondHand = null; rawHands = emptyList()
             setGesture(HandGesture.NONE); listener(null, gesture); return
         }
         val now = SystemClock.uptimeMillis() / 1000f
@@ -130,6 +142,8 @@ class HandTracker(context: Context, private val listener: (points: List<PointF>?
         val order = all.indices.sortedByDescending { i -> val h = all[i]; hypot(h[0].x() - h[9].x(), h[0].y() - h[9].y()) }
         val sorted = order.map { all[it] }
         val pts = toScreen(sorted[0], filters)
+        val m = handImageMap
+        rawHands = sorted.map { h -> h.map { lm -> PointF(m[0] + lm.x() * m[2] + lm.y() * m[4], m[1] + lm.x() * m[3] + lm.y() * m[5]) } }
         mainWorld = result.worldLandmarks().getOrNull(order[0])?.map { floatArrayOf(it.x(), it.y(), it.z()) }
         secondHand = if (sorted.size > 1) toScreen(sorted[1], filters2) else { filters2.forEach { it.reset() }; null }
         setGesture(classify(pts))
@@ -157,8 +171,16 @@ class HandTracker(context: Context, private val listener: (points: List<PointF>?
                 16 -> HandGesture.PINCH_RING; else -> HandGesture.PINCH_LITTLE
             }
             val pairs = arrayOf(8 to 6, 12 to 10, 16 to 14, 20 to 18)
-            val extended = pairs.count { (tip, pip) -> d(tip, 0) > d(pip, 0) * 1.15f }
-            return when (extended) { 4 -> HandGesture.OPEN_PALM; 0 -> HandGesture.FIST; else -> HandGesture.NONE }
+            val ext = pairs.map { (tip, pip) -> d(tip, 0) > d(pip, 0) * 1.15f }
+            val extended = ext.count { it }
+            val thumbOut = d(4, 5) / palm > 0.75f && d(4, 17) / palm > 1.1f
+            return when {
+                extended == 4 -> HandGesture.OPEN_PALM
+                extended == 1 && ext[0] -> HandGesture.POINT
+                extended == 0 && thumbOut -> HandGesture.THUMBS_UP
+                extended == 0 -> HandGesture.FIST
+                else -> HandGesture.NONE
+            }
         }
     }
 }
