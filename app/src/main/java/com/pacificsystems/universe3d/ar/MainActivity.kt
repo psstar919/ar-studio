@@ -76,7 +76,7 @@ class MainActivity : AppCompatActivity() {
 
     private class Placed(val anchorNode: AnchorNode, val content: Node, val item: CatalogItem, val player: MediaPlayer? = null,
                          val web: WebView? = null, val webW: Int = 0, val webH: Int = 0,
-                         val shot: Bitmap? = null)
+                         val shot: Bitmap? = null, val videoView: android.view.TextureView? = null)
     private val placed = mutableListOf<Placed>()
     private var selected: Placed? = null
 
@@ -170,8 +170,10 @@ class MainActivity : AppCompatActivity() {
 
     }
 
+    private var occlusionUserOff = false
     private fun onFrame(frame: Frame) {
         lastFrame = frame
+        sceneView.cameraStream?.let { cs -> if (!occlusionUserOff && !cs.isDepthOcclusionEnabled) cs.isDepthOcclusionEnabled = true }
         val tracking = frame.camera.trackingState == TrackingState.TRACKING
         status.text = when {
             !tracking -> "Move the phone slowly to scan the room"
@@ -350,41 +352,33 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     private fun makeVideo(anchorNode: AnchorNode): Placed? = try {
-        val w = 1280; val h = 720
-        val engine = sceneView.engine
-        val stream = Stream.Builder().width(w).height(h).build(engine)
-        val texture = VideoTexture.Builder().stream(stream).build(engine)
-        val material = sceneView.materialLoader.createVideoInstance(texture).apply { setExternalTexture(texture) }
-
-        // GPU frame buffers from the video decoder, handed straight to Filament (no copies)
-        val reader = if (android.os.Build.VERSION.SDK_INT >= 29)
-            ImageReader.newInstance(w, h, ImageFormat.PRIVATE, 4, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
-        else ImageReader.newInstance(w, h, ImageFormat.PRIVATE, 4)
-        reader.setOnImageAvailableListener({ r ->
-            val img = try { r.acquireLatestImage() } catch (e: Exception) { null } ?: return@setOnImageAvailableListener
-            val hb = if (android.os.Build.VERSION.SDK_INT >= 28) img.hardwareBuffer else null
-            if (hb == null) { img.close(); return@setOnImageAvailableListener }
-            stream.setAcquiredImage(hb, mainHandler) { hb.close(); img.close() }
-        }, mainHandler)
-
+        val w = 960; val h = 540
+        val tv = android.view.TextureView(this).apply { layoutParams = FrameLayout.LayoutParams(w, h) }
+        webHost.addView(tv)
         val player = MediaPlayer().apply {
-            setSurface(reader.surface)
             setDataSource(Catalog.videoUrl); isLooping = true
             setOnPreparedListener { it.start() }
             setOnErrorListener { _, what, extra -> Log.w(TAG, "video error $what/$extra"); runOnUiThread { toast("Video error $what") }; true }
-            prepareAsync()
         }
-        // Anchor Z axis = wall normal, Y = world up: screen stands upright. 3 cm off the wall so
-        // depth noise on plain walls never hides it.
-        val video = PlaneNode(
-            engine = engine,
-            size = Size(0.8f, 0.45f),
-            center = Position(z = 0.03f),
-            normal = io.github.sceneview.math.Direction(z = 1f),
-            materialInstance = material
-        )
+        tv.surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, a: Int, b: Int) {
+                player.setSurface(android.view.Surface(st)); player.prepareAsync()
+            }
+            override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, a: Int, b: Int) {}
+            override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture) = true
+            override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+        }
+        val shot = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }
+        // Anchor Z = wall normal, Y = up. 3 cm off the wall.
+        val video = ImageNode(
+            materialLoader = sceneView.materialLoader, bitmap = shot,
+            size = Size(0.8f, 0.45f), center = Position(z = 0.03f),
+            normal = io.github.sceneview.math.Direction(z = 1f)
+        ).apply { isEditable = false }
         anchorNode.addChildNode(video)
-        Placed(anchorNode, video, Catalog.screens[0], player)
+        val p = Placed(anchorNode, video, Catalog.screens[0], player, shot = shot, videoView = tv)
+        startWindowRefresh()
+        p
     } catch (e: Exception) {
         Log.e(TAG, "video failed", e); toast("Video could not start: ${e.message}"); null
     }
@@ -425,7 +419,7 @@ class MainActivity : AppCompatActivity() {
             size = Size(w / pxPerMeter, h / pxPerMeter),
             center = Position(z = 0.03f),
             normal = io.github.sceneview.math.Direction(z = 1f)
-        ).apply { isEditable = false; scale = Scale(0.65f) }
+        ).apply { isEditable = false; scale = Scale(0.5f) }
         startWindowRefresh()
         anchorNode.addChildNode(node)
         val p = Placed(anchorNode, node, windowItem, web = web, webW = w, webH = h, shot = shot)
@@ -439,6 +433,8 @@ class MainActivity : AppCompatActivity() {
         refreshing = true
         mainHandler.post(object : Runnable {
             override fun run() {
+                val vids = placed.filter { it.videoView != null && it.shot != null }
+                for (v in vids) try { v.videoView!!.getBitmap(v.shot!!); (v.content as ImageNode).bitmap = v.shot } catch (e: Exception) { Log.w(TAG, "video copy", e) }
                 val wins = placed.filter { it.web != null && it.shot != null }
                 for (p in wins) try {
                     val bmp = p.shot!!
@@ -448,7 +444,7 @@ class MainActivity : AppCompatActivity() {
                     p.web!!.draw(c)
                     (p.content as ImageNode).bitmap = bmp
                 } catch (e: Exception) { Log.w(TAG, "window refresh", e) }
-                if (wins.isEmpty()) { refreshing = false; return }
+                if (wins.isEmpty() && vids.isEmpty()) { refreshing = false; return }
                 mainHandler.postDelayed(this, 80)
             }
         })
@@ -498,6 +494,7 @@ class MainActivity : AppCompatActivity() {
         val p = selected ?: placed.lastOrNull() ?: return
         p.player?.release()
         p.web?.let { webHost.removeView(it); it.destroy() }
+        p.videoView?.let { webHost.removeView(it) }
         sceneView.removeChildNode(p.anchorNode)
         p.anchorNode.anchor.detach()
         p.anchorNode.destroy()
@@ -732,7 +729,7 @@ class MainActivity : AppCompatActivity() {
 
         // Menu = open palm held still for 0.6 s (so reaching for things does not open it)
         val spread = hypot(pts[8].x - pts[20].x, pts[8].y - pts[20].y) / palmSize
-        if (gesture == HandGesture.OPEN_PALM && spread > 0.95f) {
+        if (false && gesture == HandGesture.OPEN_PALM && spread > 0.95f) {
             val now = android.os.SystemClock.uptimeMillis()
             if (palmSince == 0L || hypot(palm.x - palmStart.x, palm.y - palmStart.y) > palmSize * 0.6f) { palmSince = now; palmStart = palm }
             else if (now - palmSince > 1500) { palmSince = 0; menu.open(palm) }
@@ -778,6 +775,7 @@ class MainActivity : AppCompatActivity() {
             action == "occlusion" -> {
                 val cs = sceneView.cameraStream ?: return
                 cs.isDepthOcclusionEnabled = !cs.isDepthOcclusionEnabled
+                occlusionUserOff = !cs.isDepthOcclusionEnabled
                 toast("Hand-in-front (depth) ${if (cs.isDepthOcclusionEnabled) "ON" else "OFF"}")
             }
         }
