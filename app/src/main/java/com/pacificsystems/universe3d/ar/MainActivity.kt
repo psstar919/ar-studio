@@ -229,6 +229,38 @@ class MainActivity : AppCompatActivity() {
         return Pose(position, q)
     }
 
+    // ---- tiny quaternion math (x, y, z, w)
+    private fun qMul(a: FloatArray, b: FloatArray) = floatArrayOf(
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2])
+    private fun qInv(q: FloatArray) = floatArrayOf(-q[0], -q[1], -q[2], q[3])
+    private fun qSlerp(a: FloatArray, bIn: FloatArray, t: Float): FloatArray {
+        var b = bIn; var d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+        if (d < 0) { b = floatArrayOf(-b[0], -b[1], -b[2], -b[3]); d = -d }
+        val r = FloatArray(4) { a[it] + (b[it] - a[it]) * t }      // nlerp: smooth and stable
+        val l = kotlin.math.sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2] + r[3] * r[3])
+        return FloatArray(4) { r[it] / l }
+    }
+
+    /** Hand orientation in WORLD space from MediaPipe 3D landmarks + camera pose. */
+    private fun handWorldQuat(w: List<FloatArray>, cam: Pose): FloatArray? {
+        fun v(i: Int) = floatArrayOf(w[i][0], -w[i][1], -w[i][2])        // MediaPipe -> camera axes
+        val p0 = v(0); val p5 = v(5); val p9 = v(9); val p17 = v(17)
+        var y = floatArrayOf(p9[0] - p0[0], p9[1] - p0[1], p9[2] - p0[2])
+        val yl = kotlin.math.sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]); if (yl < 1e-5f) return null
+        y = floatArrayOf(y[0] / yl, y[1] / yl, y[2] / yl)
+        var x = floatArrayOf(p17[0] - p5[0], p17[1] - p5[1], p17[2] - p5[2])
+        val d = x[0] * y[0] + x[1] * y[1] + x[2] * y[2]
+        x = floatArrayOf(x[0] - y[0] * d, x[1] - y[1] * d, x[2] - y[2] * d)
+        val xl = kotlin.math.sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]); if (xl < 1e-5f) return null
+        x = floatArrayOf(x[0] / xl, x[1] / xl, x[2] / xl)
+        val z = floatArrayOf(x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0])
+        val handCam = quatFromBasis(x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2])
+        return qMul(cam.rotationQuaternion, handCam)
+    }
+
     private fun quatFromBasis(m00: Float, m10: Float, m20: Float, m01: Float, m11: Float, m21: Float, m02: Float, m12: Float, m22: Float): FloatArray {
         // columns are the basis vectors X, Y, Z
         val tr = m00 + m11 + m22
@@ -471,7 +503,7 @@ class MainActivity : AppCompatActivity() {
 
     // ---- shared grab / move (used by hand pinch and by finger touch)
 
-    private fun beginGrab(p: Placed) { grabbing = p; lastGrabHit = null; select(p) }
+    private fun beginGrab(p: Placed) { grabbing = p; lastGrabHit = null; grabHandQ = null; grabObjQ = null; select(p) }
 
     private fun moveGrab(x: Float, y: Float) {
         val g = grabbing ?: return
@@ -481,7 +513,7 @@ class MainActivity : AppCompatActivity() {
             val hp = hit.hitPose
             // smooth follow so it glides instead of jumping
             val cur = g.content.worldPosition
-            val k = 0.45f
+            val k = 0.30f
             g.content.worldPosition = Position(cur.x + (hp.tx() - cur.x) * k, cur.y + (hp.ty() - cur.y) * k, cur.z + (hp.tz() - cur.z) * k)
         }
     }
@@ -578,6 +610,8 @@ class MainActivity : AppCompatActivity() {
     private var palmStart = PointF()
     private var handPinching = false
     private var grabTwist = 0f
+    private var grabHandQ: FloatArray? = null
+    private var grabObjQ: FloatArray? = null
     private var handGoneSince = 0L
     private var scaleRefY = -1f
 
@@ -632,9 +666,20 @@ class MainActivity : AppCompatActivity() {
         }
         if (handPinching) {
             moveGrab(pinchPoint.x, pinchPoint.y)
-            // turn your wrist while holding -> object turns with it
-            val dTwist = Mathf.deltaAngle(grabTwist, twist)
-            if (kotlin.math.abs(dTwist) > 1f) { rotateSelected(-dTwist * 2.5f); grabTwist = twist }
+            // object follows your hand's full 3D rotation (twist = 360 turn, tilt = flat / upright)
+            val g = grabbing
+            val world = hands?.mainWorld
+            val cam = lastFrame?.camera?.pose
+            if (g != null && world != null && cam != null && !g.item.onWall) {
+                handWorldQuat(world, cam)?.let { hq ->
+                    if (grabHandQ == null) { grabHandQ = hq; val oq = g.content.worldQuaternion; grabObjQ = floatArrayOf(oq.x, oq.y, oq.z, oq.w) }
+                    val delta = qMul(hq, qInv(grabHandQ!!))
+                    val target = qMul(delta, grabObjQ!!)
+                    val cur = g.content.worldQuaternion
+                    val sm = qSlerp(floatArrayOf(cur.x, cur.y, cur.z, cur.w), target, 0.35f)
+                    g.content.worldQuaternion = dev.romainguy.kotlin.math.Quaternion(sm[0], sm[1], sm[2], sm[3])
+                }
+            }
             palmSince = 0; return
         }
 
@@ -663,7 +708,7 @@ class MainActivity : AppCompatActivity() {
         val hit = lastGrabHit ?: return
         lastGrabHit = null
         val session = sceneView.session ?: return
-        val rot = g.content.worldRotation
+        val rot = g.content.worldQuaternion
         val old: Anchor = g.anchorNode.anchor
         val newAnchor = try {
             if (g.item.onWall) session.createAnchor(uprightPose(hit.hitPose.translation, normalOf(hit)))
@@ -673,7 +718,8 @@ class MainActivity : AppCompatActivity() {
         g.anchorNode.anchor = newAnchor
         try { old.detach() } catch (_: Exception) {}
         g.content.position = Position()
-        if (!g.item.onWall) g.content.worldRotation = rot
+        if (!g.item.onWall) g.content.worldQuaternion = rot
+        grabHandQ = null
     }
 
     // ---------------------------------------------------------------- menu actions

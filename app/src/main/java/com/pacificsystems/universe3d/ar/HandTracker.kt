@@ -41,6 +41,8 @@ class HandTracker(context: Context, private val listener: (points: List<PointF>?
     private val filters2 = Array(21) { OneEuro2D() }
     /** The other hand (e.g. the pointing hand), or null. Screen pixels. */
     @Volatile var secondHand: List<PointF>? = null
+    /** Main hand in 3D (metres, MediaPipe world space: x right, y down, z away). */
+    @Volatile var mainWorld: List<FloatArray>? = null
 
     init {
         executor.execute {
@@ -125,8 +127,10 @@ class HandTracker(context: Context, private val listener: (points: List<PointF>?
                 f[i].filter(x, y, now, predict = 0.06f)    // look ~60 ms ahead to hide tracking delay
             }
         // main hand = the bigger one on screen (closest to the camera)
-        val sorted = all.sortedByDescending { h -> hypot(h[0].x() - h[9].x(), h[0].y() - h[9].y()) }
+        val order = all.indices.sortedByDescending { i -> val h = all[i]; hypot(h[0].x() - h[9].x(), h[0].y() - h[9].y()) }
+        val sorted = order.map { all[it] }
         val pts = toScreen(sorted[0], filters)
+        mainWorld = result.worldLandmarks().getOrNull(order[0])?.map { floatArrayOf(it.x(), it.y(), it.z()) }
         secondHand = if (sorted.size > 1) toScreen(sorted[1], filters2) else { filters2.forEach { it.reset() }; null }
         setGesture(classify(pts))
         listener(pts, gesture)
