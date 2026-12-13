@@ -47,6 +47,9 @@ import io.github.sceneview.material.setExternalTexture
 import io.github.sceneview.math.Size
 import io.github.sceneview.node.PlaneNode
 import io.github.sceneview.node.ViewNode2
+import io.github.sceneview.node.ImageNode
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.webkit.WebView
 import android.os.SystemClock
 import io.github.sceneview.texture.VideoTexture
@@ -65,13 +68,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var palmPhone: PalmPhoneView
     private lateinit var phoneButton: TextView
     private lateinit var toolbar: android.widget.LinearLayout
+    private lateinit var webHost: FrameLayout
     private var phoneMode = false
     private lateinit var menu: RadialMenuView
     private lateinit var status: TextView
     private var hands: HandTracker? = null
 
     private class Placed(val anchorNode: AnchorNode, val content: Node, val item: CatalogItem, val player: MediaPlayer? = null,
-                         val web: WebView? = null, val webW: Int = 0, val webH: Int = 0)
+                         val web: WebView? = null, val webW: Int = 0, val webH: Int = 0,
+                         val shot: Bitmap? = null)
     private val placed = mutableListOf<Placed>()
     private var selected: Placed? = null
 
@@ -98,6 +103,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun setup() {
         val root = FrameLayout(this)
+        webHost = FrameLayout(this)
+        root.addView(webHost, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         sceneView = ARSceneView(this, viewNodeWindowManager = ViewNode2.WindowManager(this))
         root.addView(sceneView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
@@ -405,16 +412,41 @@ class MainActivity : AppCompatActivity() {
             isEditable = false; isPositionEditable = false
         }
         sceneView.addChildNode(anchorNode)
-        val node = ViewNode2(engine = sceneView.engine, windowManager = wm, materialLoader = sceneView.materialLoader, view = web, unlit = true).apply {
-            pxPerUnits = pxPerMeter
-            rotation = Rotation(x = 90f)        // stand the panel up, facing you
-            position = Position(z = 0.03f)
-            isEditable = false
-        }
+        webHost.addView(web)
+        // the page is copied into a texture ~12 times a second (see refreshWindows)
+        val shot = Bitmap.createBitmap(w * 2 / 3, h * 2 / 3, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val node = ImageNode(
+            materialLoader = sceneView.materialLoader, bitmap = shot,
+            size = Size(w / pxPerMeter, h / pxPerMeter),
+            center = Position(z = 0.03f),
+            normal = io.github.sceneview.math.Direction(z = 1f)
+        ).apply { isEditable = false }
+        startWindowRefresh()
         anchorNode.addChildNode(node)
-        val p = Placed(anchorNode, node, windowItem, web = web, webW = w, webH = h)
+        val p = Placed(anchorNode, node, windowItem, web = web, webW = w, webH = h, shot = shot)
         placed += p; select(p)
         toast("${app.name} opened. Touch to use it, hold 0.6 s to move it, 2 fingers to resize")
+    }
+
+    private var refreshing = false
+    private fun startWindowRefresh() {
+        if (refreshing) return
+        refreshing = true
+        mainHandler.post(object : Runnable {
+            override fun run() {
+                val wins = placed.filter { it.web != null && it.shot != null }
+                for (p in wins) try {
+                    val bmp = p.shot!!
+                    val c = Canvas(bmp)
+                    c.scale(bmp.width.toFloat() / p.webW, bmp.height.toFloat() / p.webH)
+                    c.drawColor(Color.WHITE)
+                    p.web!!.draw(c)
+                    (p.content as ImageNode).bitmap = bmp
+                } catch (e: Exception) { Log.w(TAG, "window refresh", e) }
+                if (wins.isEmpty()) { refreshing = false; return }
+                mainHandler.postDelayed(this, 80)
+            }
+        })
     }
 
     /** Screen point -> (window, pixel x, pixel y) on that window's web page, nearest window first. */
@@ -460,7 +492,7 @@ class MainActivity : AppCompatActivity() {
     private fun removeSelected() {
         val p = selected ?: placed.lastOrNull() ?: return
         p.player?.release()
-        p.web?.destroy()
+        p.web?.let { webHost.removeView(it); it.destroy() }
         sceneView.removeChildNode(p.anchorNode)
         p.anchorNode.anchor.detach()
         p.anchorNode.destroy()

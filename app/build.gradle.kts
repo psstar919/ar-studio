@@ -11,8 +11,8 @@ android {
         applicationId = "com.pacificsystems.universe3d.ar"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
-        versionName = "0.6.4"
+        versionCode = 15
+        versionName = "0.7.0"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
