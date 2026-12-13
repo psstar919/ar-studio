@@ -69,6 +69,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var phoneButton: TextView
     private lateinit var toolbar: android.widget.LinearLayout
     private lateinit var webHost: FrameLayout
+    private lateinit var keyboard: HoloKeyboardView
+    private var kbTarget: WebView? = null
     private var phoneMode = false
     private lateinit var menu: RadialMenuView
     private lateinit var status: TextView
@@ -148,6 +150,15 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(toolbar, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { setMargins(0, 0, 0, 40) })
         setContentView(root)
+
+        keyboard = HoloKeyboardView(this) { k -> onKeyboardKey(k) }
+        root.addView(keyboard, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        val kbButton = TextView(this).apply {
+            text = "⌨"; textSize = 28f; gravity = Gravity.CENTER; setTextColor(Color.rgb(140, 235, 255))
+            setBackgroundColor(Color.argb(150, 0, 25, 35)); setPadding(30, 14, 30, 14)
+            setOnClickListener { keyboard.toggle() }
+        }
+        root.addView(kbButton, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply { setMargins(30, 0, 0, 420) })
 
         val intro = IntroView(this) { }
         root.addView(intro, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -407,7 +418,7 @@ class MainActivity : AppCompatActivity() {
         placed.firstOrNull { it.web != null && it.web.tag == app.name }?.let { select(it); toast("${app.name} is already open"); return }
         lastWindowOpen = SystemClock.uptimeMillis()
         val w = 1080; val h = 1350
-        val web = WebApps.webView(this, app).apply { layoutParams = FrameLayout.LayoutParams(w, h); tag = app.name }
+        val web = WebApps.webView(this, app) { wv, editable -> if (editable) { kbTarget = wv; keyboard.open() } }.apply { layoutParams = FrameLayout.LayoutParams(w, h); tag = app.name }
         // windows open 1.6 m away, spread left / right / up around you so they never stack
         val n = placed.count { p -> p.web != null }
         val slots = arrayOf(floatArrayOf(0f, 0f), floatArrayOf(-0.6f, 0f), floatArrayOf(0.6f, 0f), floatArrayOf(0f, 0.45f),
@@ -740,6 +751,7 @@ class MainActivity : AppCompatActivity() {
 
     // ---- gesture state
     private var palmShown = false
+    private val airPinch = booleanArrayOf(false, false)
     private var gestureSince = 0L
     private var gestureHeld = HandGesture.NONE
     private var gestureFired = false
@@ -782,6 +794,25 @@ class MainActivity : AppCompatActivity() {
         if (gesture != gestureHeld) { gestureHeld = gesture; gestureSince = now; gestureFired = false }
         val held = now - gestureSince
         prevGesture = gesture
+
+        // ---- keyboard: thumb + little finger (hold) opens / closes it
+        if (gesture == HandGesture.PINCH_LITTLE && held > 450 && !gestureFired) { gestureFired = true; keyboard.toggle(); return }
+        // ---- air typing: hover a fingertip over a key, pinch to press (either hand)
+        if (keyboard.isOpen) {
+            val typingHands = listOfNotNull(h?.secondHand, pts)
+            var hoverTip: PointF? = null
+            for ((idx, hp) in typingHands.withIndex()) {
+                val ps = hypot(hp[0].x - hp[9].x, hp[0].y - hp[9].y).coerceAtLeast(1f)
+                val r = hypot(hp[4].x - hp[8].x, hp[4].y - hp[8].y) / ps
+                val tip = hp[8]
+                if (keyboard.contains(tip.x, tip.y) && hoverTip == null) hoverTip = tip
+                val wasPinched = airPinch[idx]
+                if (!wasPinched && r < 0.28f) { airPinch[idx] = true; keyboard.airPress(PointF((hp[4].x + hp[8].x) / 2, (hp[4].y + hp[8].y) / 2)) }
+                else if (wasPinched && r > 0.45f) airPinch[idx] = false
+            }
+            keyboard.hoverAt(hoverTip)
+            if (hoverTip != null) return
+        }
 
         val pinchPoint = PointF((pts[4].x + pts[8].x) / 2f, (pts[4].y + pts[8].y) / 2f)
         val palmSize = hypot(pts[0].x - pts[9].x, pts[0].y - pts[9].y).coerceAtLeast(1f)
@@ -910,9 +941,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun onKeyboardKey(k: String) {
+        val target = kbTarget?.takeIf { w -> placed.any { it.web === w } } ?: selected?.web ?: placed.lastOrNull { it.web != null }?.web
+        if (target != null) WebApps.type(target, k)
+        keyboard.preview = when (k) { "\b" -> keyboard.preview.dropLast(1); "\n" -> ""; else -> keyboard.preview + k }
+        if (target == null && k != "\b" && k != "\n") toast("Open an app window to type into")
+    }
+
     private fun showGestureHelp(root: FrameLayout) {
         val help = TextView(this).apply {
-            text = "✋ Open palm: your apps\n🤏 Pinch: grab, move, turn\n🤏🤏 Both hands pinch: stretch\n☝ Point + hold: tap a screen\n✊ Fist: close / let go\n👍 Thumbs up: place here\n▢ Drag a screen corner: resize"
+            text = "✋ Open palm: your apps\n🤏 Pinch: grab, move, turn\n🤏🤏 Both hands pinch: stretch\n☝ Point + hold: tap a screen\n✊ Fist: close / let go\n👍 Thumbs up: place here\n▢ Drag a screen corner: resize\n🤙 Thumb + little finger: keyboard"
             setTextColor(Color.rgb(140, 235, 255)); textSize = 15f; setLineSpacing(8f, 1f)
             setBackgroundColor(Color.argb(170, 0, 18, 28)); setPadding(40, 30, 40, 30)
         }

@@ -16,6 +16,24 @@ import android.webkit.WebViewClient
 data class WebApp(val name: String, val url: String, val color: Int, val letter: String, val desktop: Boolean = false)
 
 object WebApps {
+    /** Tells the app when a text box gets / loses focus, so the keyboard can open by itself. */
+    const val FOCUS_JS = "(function(){if(window.__u3d)return;window.__u3d=1;function ed(t){return t&&(t.isContentEditable||/^(INPUT|TEXTAREA)$/.test(t.tagName)&&!/^(button|submit|checkbox|radio|range|file|color)$/i.test(t.type||''));}document.addEventListener('focusin',function(e){U3D.focus(!!ed(e.target));},true);document.addEventListener('focusout',function(e){setTimeout(function(){U3D.focus(!!ed(document.activeElement));},50);},true);})();"
+
+    /** Types text into the focused box of a page. "\b" = backspace, "\n" = enter. */
+    fun type(web: WebView, s: String) {
+        when (s) {
+            "\b" -> web.evaluateJavascript("document.execCommand('delete',false,null)", null)
+            "\n" -> {
+                web.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_ENTER))
+                web.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_ENTER))
+            }
+            else -> {
+                val js = org.json.JSONObject.quote(s)
+                web.evaluateJavascript("(function(t){var e=document.activeElement;if(!e)return;if(document.execCommand('insertText',false,t))return;if('value' in e){var a=e.selectionStart||e.value.length,b=e.selectionEnd||a;e.value=e.value.slice(0,a)+t+e.value.slice(b);e.selectionStart=e.selectionEnd=a+t.length;e.dispatchEvent(new Event('input',{bubbles:true}));}})($js)", null)
+            }
+        }
+    }
+
     val all = listOf(
         WebApp("YouTube", "https://m.youtube.com", Color.rgb(230, 30, 30), "▶"),
         WebApp("Google", "https://www.google.com", Color.rgb(66, 133, 244), "G"),
@@ -49,7 +67,9 @@ object WebApps {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun webView(context: Context, app: WebApp): WebView = WebView(context).apply {
+    fun webView(context: Context, app: WebApp, onTextFocus: (WebView, Boolean) -> Unit = { _, _ -> }): WebView = WebView(context).apply {
+        val self = this
+        addJavascriptInterface(object { @android.webkit.JavascriptInterface fun focus(editable: Boolean) { self.post { onTextFocus(self, editable) } } }, "U3D")
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.mediaPlaybackRequiresUserGesture = false
@@ -60,6 +80,9 @@ object WebApps {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
         // keep every page inside the window: never hand links to installed apps
         webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String?) {
+                view.evaluateJavascript(FOCUS_JS, null)
+            }
             override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
                 val u = request.url
                 return when (u.scheme) {
