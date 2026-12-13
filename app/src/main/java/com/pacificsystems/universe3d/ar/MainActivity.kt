@@ -106,6 +106,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setup() {
+        try { setupInner() } catch (e: Throwable) {
+            Log.e(TAG, "setup failed", e)
+            try { java.io.File(filesDir, "last_crash.txt").writeText("start-up\n" + Log.getStackTraceString(e)) } catch (_: Exception) {}
+            val tv = TextView(this).apply { setTextColor(Color.WHITE); setPadding(40, 120, 40, 40); textSize = 13f
+                text = "3D Universe could not start. Please send this to Claude:\n\n" + Log.getStackTraceString(e).take(2500) }
+            setContentView(android.widget.ScrollView(this).apply { addView(tv) })
+        }
+    }
+
+    private fun setupInner() {
         val root = FrameLayout(this)
         webHost = FrameLayout(this)
         root.addView(webHost, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))

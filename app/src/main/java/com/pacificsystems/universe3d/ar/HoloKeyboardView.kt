@@ -52,7 +52,7 @@ class HoloKeyboardView(context: Context, private val onKey: (String) -> Unit) : 
     private val previewBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(170, 0, 18, 30) }
     private val path = Path()
 
-    init { setLayerType(LAYER_TYPE_SOFTWARE, null); buildKeys() }
+    init { setLayerType(LAYER_TYPE_SOFTWARE, null) }   // keys are built once the view has a size
 
     // ------------------------------------------------------------- layout
 
@@ -106,7 +106,7 @@ class HoloKeyboardView(context: Context, private val onKey: (String) -> Unit) : 
 
     // ------------------------------------------------------------- open / close
 
-    fun open() { if (isOpen) return; isOpen = true; openedAt = SystemClock.uptimeMillis(); SciFiSound.open(); invalidate() }
+    fun open() { if (isOpen) return; if (keys.isEmpty()) buildKeys(); isOpen = true; openedAt = SystemClock.uptimeMillis(); SciFiSound.open(); invalidate() }
     fun close() { if (!isOpen) return; isOpen = false; SciFiSound.close(); hover = -1; invalidate() }
     fun toggle() = if (isOpen) close() else open()
 
