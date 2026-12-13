@@ -391,6 +391,7 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- AR app windows
 
+    private var lastWindowOpen = 0L
     private val windowItem = CatalogItem("window", "Window", "▣", 1f, onWall = true)
     private val pxPerMeter = 1500f
 
@@ -400,13 +401,17 @@ class MainActivity : AppCompatActivity() {
         val session = sceneView.session ?: return
         val wm = sceneView.viewNodeWindowManager ?: return
         if (placed.count { it.web != null } >= 12) { toast("Max 12 windows open: close one first"); return }
+        if (SystemClock.uptimeMillis() - lastWindowOpen < 2500) return            // no accidental double opens
+        placed.firstOrNull { it.web != null && it.web.tag == app.name }?.let { select(it); toast("${app.name} is already open"); return }
+        lastWindowOpen = SystemClock.uptimeMillis()
         val w = 1080; val h = 1350
-        val web = WebApps.webView(this, app).apply { layoutParams = FrameLayout.LayoutParams(w, h) }
-        val anchor = session.createAnchor(floatingScreenPose(frame, 1.2f).let {
-            // spread new windows a little so they don't stack exactly
-            val n = placed.count { p -> p.web != null }
-            it.compose(Pose.makeTranslation((n % 3 - 1) * 0.25f, (n / 3) * 0.1f, 0f))
-        })
+        val web = WebApps.webView(this, app).apply { layoutParams = FrameLayout.LayoutParams(w, h); tag = app.name }
+        // windows open 1.6 m away, spread left / right / up around you so they never stack
+        val n = placed.count { p -> p.web != null }
+        val slots = arrayOf(floatArrayOf(0f, 0f), floatArrayOf(-0.6f, 0f), floatArrayOf(0.6f, 0f), floatArrayOf(0f, 0.45f),
+            floatArrayOf(-0.6f, 0.45f), floatArrayOf(0.6f, 0.45f), floatArrayOf(-1.2f, 0f), floatArrayOf(1.2f, 0f))
+        val sl = slots[n % slots.size]
+        val anchor = session.createAnchor(floatingScreenPose(frame, 1.6f).compose(Pose.makeTranslation(sl[0], sl[1] + 0.15f, 0f)))
         val anchorNode = AnchorNode(sceneView.engine, anchor).apply {
             visibleTrackingStates = setOf(TrackingState.TRACKING, TrackingState.PAUSED)
             isEditable = false; isPositionEditable = false
@@ -420,7 +425,7 @@ class MainActivity : AppCompatActivity() {
             size = Size(w / pxPerMeter, h / pxPerMeter),
             center = Position(z = 0.03f),
             normal = io.github.sceneview.math.Direction(z = 1f)
-        ).apply { isEditable = false }
+        ).apply { isEditable = false; scale = Scale(0.65f) }
         startWindowRefresh()
         anchorNode.addChildNode(node)
         val p = Placed(anchorNode, node, windowItem, web = web, webW = w, webH = h, shot = shot)
