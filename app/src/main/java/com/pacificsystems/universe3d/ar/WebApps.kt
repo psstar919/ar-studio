@@ -58,7 +58,20 @@ object WebApps {
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         if (app.desktop) settings.userAgentString =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-        webViewClient = WebViewClient()
+        // keep every page inside the window: never hand links to installed apps
+        webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                val u = request.url
+                return when (u.scheme) {
+                    "http", "https" -> false                                   // load here
+                    "intent" -> {                                              // app link: use its web fallback if any
+                        val fb = try { android.content.Intent.parseUri(u.toString(), android.content.Intent.URI_INTENT_SCHEME).getStringExtra("browser_fallback_url") } catch (e: Exception) { null }
+                        if (fb != null) view.loadUrl(fb); true
+                    }
+                    else -> true                                               // whatsapp://, youtube:// ... blocked
+                }
+            }
+        }
         webChromeClient = WebChromeClient()
         setBackgroundColor(Color.WHITE)
         loadUrl(app.url)

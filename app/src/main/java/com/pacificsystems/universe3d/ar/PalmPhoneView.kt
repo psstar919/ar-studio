@@ -32,7 +32,7 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
     private class Tile(val label: String, val icon: Bitmap, val web: WebApp?, val launch: Intent?)
 
     private val tiles: List<Tile> by lazy {
-        WebApps.all.map { Tile(it.name, WebApps.icon(it), it, null) } + nativeApps()
+        WebApps.all.map { Tile(it.name, WebApps.icon(it), it, null) }
     }
     private val perPage = 12
     private var page = 0
