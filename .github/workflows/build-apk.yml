@@ -3,7 +3,7 @@ name: Build APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main, universe3d-android ]
+    branches: [ main, universe3d-android, universe3d-v2 ]
 
 permissions:
   contents: write
@@ -25,6 +25,7 @@ jobs:
 
       - name: Download free on-device hand model (MediaPipe)
         run: |
+          mkdir -p app/src/main/assets
           curl -L -o app/src/main/assets/hand_landmarker.task \
             https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
 
@@ -42,8 +43,8 @@ jobs:
       - name: Publish APK (direct phone download)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: universe3d-v1.0-${{ github.run_number }}
-          name: 3D Universe AR v1.0 (build ${{ github.run_number }})
+          tag_name: universe3d-v2-step1-${{ github.run_number }}
+          name: 3D Universe v2 Step 1 (build ${{ github.run_number }})
           target_commitish: ${{ github.sha }}
           make_latest: false
           files: 3DUniverseAR.apk
