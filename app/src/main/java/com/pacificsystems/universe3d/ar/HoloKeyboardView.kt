@@ -40,6 +40,10 @@ class HoloKeyboardView(context: Context, private val onKey: (String) -> Unit) : 
     private var hover = -1
     private var flash = -1; private var flashAt = 0L
     var preview = ""                       // what you have typed (shown above the keys)
+        set(v) { field = v; dirty = true }
+    var fanDeg = 72f                       // width of the fan in centre mode
+    var dirty = true
+    val animating get() = isOpen && SystemClock.uptimeMillis() - openedAt < 700
 
     private val cyan = Color.rgb(90, 225, 255)
     private val violet = Color.rgb(150, 110, 255)
@@ -89,7 +93,7 @@ class HoloKeyboardView(context: Context, private val onKey: (String) -> Unit) : 
     }
 
     /** Angular span of the fan (degrees, 0 = right, 90 = down on screen). */
-    private fun span(): Pair<Float, Float> = when (mode) { 1 -> 190f to 268f; 2 -> 272f to 350f; else -> 234f to 306f }
+    private fun span(): Pair<Float, Float> = when (mode) { 1 -> 190f to 268f; 2 -> 272f to 350f; else -> (270f - fanDeg / 2) to (270f + fanDeg / 2) }
 
     private fun pivot(): PointF = when (mode) {
         1 -> PointF(width * 0.98f, height * 1.02f)
@@ -106,8 +110,8 @@ class HoloKeyboardView(context: Context, private val onKey: (String) -> Unit) : 
 
     // ------------------------------------------------------------- open / close
 
-    fun open() { if (isOpen) return; if (keys.isEmpty()) buildKeys(); isOpen = true; openedAt = SystemClock.uptimeMillis(); SciFiSound.open(); invalidate() }
-    fun close() { if (!isOpen) return; isOpen = false; SciFiSound.close(); hover = -1; invalidate() }
+    fun open() { if (isOpen) return; if (keys.isEmpty()) buildKeys(); isOpen = true; dirty = true; openedAt = SystemClock.uptimeMillis(); SciFiSound.open(); invalidate() }
+    fun close() { if (!isOpen) return; isOpen = false; dirty = true; SciFiSound.close(); hover = -1; invalidate() }
     fun toggle() = if (isOpen) close() else open()
 
     // ------------------------------------------------------------- input
@@ -125,7 +129,7 @@ class HoloKeyboardView(context: Context, private val onKey: (String) -> Unit) : 
 
     private fun press(i: Int) {
         val k = keys.getOrNull(i) ?: return
-        flash = i; flashAt = SystemClock.uptimeMillis()
+        flash = i; flashAt = SystemClock.uptimeMillis(); dirty = true
         SciFiSound.tap(i)
         when (k.value) {
             "⇧" -> { shift = !shift; buildKeys() }
@@ -142,10 +146,14 @@ class HoloKeyboardView(context: Context, private val onKey: (String) -> Unit) : 
     }
 
     /** Air typing: hover position of a fingertip (screen px) or null. */
-    fun hoverAt(p: PointF?) { hover = if (p == null || !isOpen) -1 else keyAt(p.x, p.y); invalidate() }
+    fun hoverAt(p: PointF?) { val h = if (p == null || !isOpen) -1 else keyAt(p.x, p.y); if (h != hover) { hover = h; dirty = true }; invalidate() }
     /** Air typing: pinch happened at this point -> press the key there. */
     fun airPress(p: PointF): Boolean { val i = keyAt(p.x, p.y); if (i < 0) return false; press(i); return true }
     fun contains(x: Float, y: Float) = isOpen && keyAt(x, y) >= 0
+    /** Touch / pinch at keyboard-pixel coordinates (used by the 3D keyboard). */
+    fun pressAt(x: Float, y: Float): Boolean { val i = keyAt(x, y); if (i < 0) return false; press(i); return true }
+    fun hoverPx(x: Float, y: Float) { val h = keyAt(x, y); if (h != hover) { hover = h; dirty = true } }
+    fun clearHover() { if (hover != -1) { hover = -1; dirty = true } }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -154,7 +162,7 @@ class HoloKeyboardView(context: Context, private val onKey: (String) -> Unit) : 
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> { if (i < 0) return false; hover = i; invalidate() }
             MotionEvent.ACTION_MOVE -> { hover = i; invalidate() }
-            MotionEvent.ACTION_UP -> { if (i >= 0) press(i); hover = -1; invalidate() }
+            MotionEvent.ACTION_UP -> { if (i >= 0) press(i); hover = -1; dirty = true; invalidate() }
             MotionEvent.ACTION_CANCEL -> { hover = -1; invalidate() }
         }
         return true

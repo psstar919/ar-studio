@@ -124,12 +124,24 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
     private val prevArrow = RectF(60f, H - 95f, 220f, H - 20f)
     private val nextArrow = RectF(W - 220f, H - 95f, W - 60f, H - 20f)
 
+    /** Grid cell in SCREEN pixels: 4 columns x 3 rows, level, centred on the palm. */
+    private fun screenCell(i: Int): RectF {
+        val cx = (corners[0].x + corners[1].x + corners[2].x + corners[3].x) / 4f
+        val cy = (corners[0].y + corners[1].y + corners[2].y + corners[3].y) / 4f
+        val pw = hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y)
+        val cell = (pw * 0.30f).coerceIn(50f, 200f)
+        val col = i % 4; val row = i / 4
+        val x0 = cx - cell * 2f; val y0 = cy - cell * 1.5f
+        return RectF(x0 + col * cell, y0 + row * cell, x0 + (col + 1) * cell, y0 + (row + 1) * cell)
+    }
+    private fun screenPrev(): RectF { val a = screenCell(8); return RectF(a.left - a.width() * 0.9f, a.top, a.left, a.bottom) }
+    private fun screenNext(): RectF { val a = screenCell(11); return RectF(a.right, a.top, a.right + a.width() * 0.9f, a.bottom) }
+
     private fun targetAt(screen: PointF): Int {
-        val q = floatArrayOf(screen.x, screen.y); inverse.mapPoints(q)
-        if (q[0] !in -10f..W + 10f || q[1] !in -10f..H + 10f) return NONE
-        if (nextArrow.contains(q[0], q[1])) return NEXT
-        if (prevArrow.contains(q[0], q[1])) return PREV
-        for (i in 0 until perPage) if (cellRect(i).contains(q[0], q[1]) && tileAt(i) != null) return i
+        if (!haveCorners) return NONE
+        if (screenNext().contains(screen.x, screen.y)) return NEXT
+        if (screenPrev().contains(screen.x, screen.y)) return PREV
+        for (i in 0 until perPage) if (screenCell(i).contains(screen.x, screen.y) && tileAt(i) != null) return i
         return NONE
     }
 
@@ -142,13 +154,14 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
     private fun handleSwipe(screen: PointF?) {
         val now = SystemClock.uptimeMillis()
         if (screen == null) { swipeStartX = Float.NaN; return }
-        val q = floatArrayOf(screen.x, screen.y); inverse.mapPoints(q)
-        val inside = q[0] in -60f..W + 60f && q[1] in -40f..H + 40f
+        val g0 = screenCell(0); val g1 = screenCell(perPage - 1)
+        val inside = screen.x in g0.left - g0.width()..g1.right + g0.width() && screen.y in g0.top - g0.height()..g1.bottom + g0.height()
         if (!inside) { swipeStartX = Float.NaN; return }
-        if (swipeStartX.isNaN() || now - swipeStartT > 700) { swipeStartX = q[0]; swipeStartT = now }
-        swipeLastX = q[0]
+        if (swipeStartX.isNaN() || now - swipeStartT > 700) { swipeStartX = screen.x; swipeStartT = now }
+        swipeLastX = screen.x
         val dx = swipeLastX - swipeStartX
-        if (kotlin.math.abs(dx) > W * 0.35f && now - lastFired > 500) {
+        val gridW = g1.right - g0.left
+        if (kotlin.math.abs(dx) > gridW * 0.45f && now - lastFired > 500) {
             lastFired = now
             if (dx < 0) { page = (page + 1) % pageCount; swipeAnim = 0.6f } else { page = (page - 1 + pageCount) % pageCount; swipeAnim = -0.6f }
             pageChangedAt = now
@@ -181,7 +194,7 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
         val still = hypot(tip.x - lastTip.x, tip.y - lastTip.y) < palm * 0.06f
         lastTip = PointF(tip.x, tip.y)
         if (target != hover || !still || now - pageChangedAt < 1000) { hover = target; hoverSince = now; return }
-        if (!swipeStartX.isNaN() && kotlin.math.abs(swipeLastX - swipeStartX) > W * 0.12f) { hoverSince = now; return }
+        if (!swipeStartX.isNaN() && kotlin.math.abs(swipeLastX - swipeStartX) > screenCell(0).width() * 0.5f) { hoverSince = now; return }
         val dwell = if (byPointer) 600 else 700
         if (hover != NONE && now - hoverSince > dwell && now - lastFired > 1000) {
             lastFired = now; hoverSince = now
@@ -203,35 +216,37 @@ class PalmPhoneView(context: Context, private val onOpenWeb: (WebApp) -> Unit, p
         val now = SystemClock.uptimeMillis()
         val prog = if (hover != NONE) ((now - hoverSince) / 450f).coerceIn(0f, 1f) else 0f
 
-        // ---- PALM: small glowing app icons on the skin. Positions follow the palm, icons stay upright.
-        val tl = floatArrayOf(0f, 0f, W, 0f); palmMatrix.mapPoints(tl)
-        val palmW = hypot(tl[2] - tl[0], tl[3] - tl[1])
-        val sz = (palmW / 3f * 0.55f).coerceIn(28f, 140f)
-        val slide = swipeAnim * W                                  // page slide animation
+        // ---- PALM: level 4 x 3 grid of glowing app icons on the palm
+        val cell0 = screenCell(0)
+        val sz = cell0.width() * 0.66f
+        val slide = swipeAnim * cell0.width() * 4f
         for (i in 0 until perPage) {
             val t = tileAt(i) ?: continue
-            val cr = cellRect(i)
-            val q = floatArrayOf(cr.centerX() + slide, cr.centerY()); palmMatrix.mapPoints(q)
-            val ic = RectF(q[0] - sz / 2, q[1] - sz / 2, q[0] + sz / 2, q[1] + sz / 2)
-            halo.color = Color.argb(if (i == hover) 200 else 90, 140, 220, 255)
+            val cr = screenCell(i)
+            val cx = cr.centerX() + slide; val cy = cr.centerY()
+            val ic = RectF(cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2)
+            halo.color = Color.argb(if (i == hover) 210 else 80, 140, 220, 255)
             c.drawRoundRect(RectF(ic.left - 6, ic.top - 6, ic.right + 6, ic.bottom + 6), sz * 0.3f, sz * 0.3f, halo)
-            icon.alpha = if (i == hover) 255 else 210
+            icon.alpha = if (i == hover) 255 else 225
             c.drawBitmap(t.icon, null, ic, icon)
             if (i == hover) {
                 c.drawArc(RectF(ic.left - 8, ic.top - 8, ic.right + 8, ic.bottom + 8), -90f, 360f * prog, false, ring)
-                lightText.textSize = sz * 0.32f
-                c.drawText(t.label, q[0], ic.top - sz * 0.18f, lightText)
+                lightText.textSize = sz * 0.34f
+                c.drawText(t.label, cx, ic.top - sz * 0.2f, lightText)
             }
         }
-        // page dots under the grid
-        val dots = floatArrayOf(W / 2, H - 50f); palmMatrix.mapPoints(dots)
+        lightText.textSize = sz * 0.6f
+        val pr = screenPrev(); val nr = screenNext()
+        c.drawText("‹", pr.centerX(), pr.centerY() + sz * 0.2f, lightText)
+        c.drawText("›", nr.centerX(), nr.centerY() + sz * 0.2f, lightText)
+        if (hover == PREV) c.drawArc(RectF(pr.centerX() - sz / 2, pr.centerY() - sz / 2, pr.centerX() + sz / 2, pr.centerY() + sz / 2), -90f, 360f * prog, false, ring)
+        if (hover == NEXT) c.drawArc(RectF(nr.centerX() - sz / 2, nr.centerY() - sz / 2, nr.centerX() + sz / 2, nr.centerY() + sz / 2), -90f, 360f * prog, false, ring)
+        val last = screenCell(perPage - 1)
         for (d in 0 until pageCount) {
             thumbDot.alpha = if (d == page) 255 else 90
-            c.drawCircle(dots[0] + (d - (pageCount - 1) / 2f) * sz * 0.35f, dots[1], sz * 0.07f, thumbDot)
+            c.drawCircle((cell0.left + last.right) / 2 + (d - (pageCount - 1) / 2f) * sz * 0.35f, last.bottom + sz * 0.25f, sz * 0.07f, thumbDot)
         }
         thumbDot.alpha = 255
-        lightText.textSize = sz * 0.28f
-        c.drawText("swipe ‹ ›", dots[0], dots[1] + sz * 0.4f, lightText)
         swipeAnim *= 0.75f
 
         // ---- FINGERS: info printed along each finger

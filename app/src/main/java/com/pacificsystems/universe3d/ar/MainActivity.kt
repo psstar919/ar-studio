@@ -50,6 +50,7 @@ import io.github.sceneview.node.ViewNode2
 import io.github.sceneview.node.ImageNode
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.webkit.WebView
 import android.os.SystemClock
 import io.github.sceneview.texture.VideoTexture
@@ -87,7 +88,7 @@ class MainActivity : AppCompatActivity() {
     private var nextItem: CatalogItem = Catalog.jewellery[0]
     private var lastFrame: Frame? = null
     private var pendingCenterPlace = false
-    private var gridVisible = true
+    private var gridVisible = false
 
     // hand grab state
     private var grabbing: Placed? = null
@@ -101,6 +102,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         installCrashLogger()
+        try { WebView.enableSlowWholeDocumentDraw() } catch (_: Throwable) {}
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) setup()
         else permission.launch(Manifest.permission.CAMERA)
     }
@@ -161,12 +163,11 @@ class MainActivity : AppCompatActivity() {
         root.addView(toolbar, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { setMargins(0, 0, 0, 40) })
         setContentView(root)
 
-        keyboard = HoloKeyboardView(this) { k -> onKeyboardKey(k) }
-        root.addView(keyboard, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        keyboard = HoloKeyboardView(this) { k -> onKeyboardKey(k) }.apply { fanDeg = 62f; layout(0, 0, KB_W, KB_H) }
         val kbButton = TextView(this).apply {
             text = "⌨"; textSize = 28f; gravity = Gravity.CENTER; setTextColor(Color.rgb(140, 235, 255))
             setBackgroundColor(Color.argb(150, 0, 25, 35)); setPadding(30, 14, 30, 14)
-            setOnClickListener { keyboard.toggle() }
+            setOnClickListener { toggleKeyboard() }
         }
         root.addView(kbButton, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply { setMargins(30, 0, 0, 420) })
 
@@ -182,6 +183,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun configureAr() = with(sceneView) {
         planeRenderer.isEnabled = true
+        planeRenderer.isVisible = false
         configureSession { session, config ->
             config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
             config.lightEstimationMode = Config.LightEstimationMode.ENVIRONMENTAL_HDR   // real room light + reflections
@@ -357,7 +359,7 @@ class MainActivity : AppCompatActivity() {
 
         val p = if (nextItem.id == Catalog.VIDEO) makeVideo(anchorNode) else makeModel(anchorNode, nextItem)
         p?.let { placed += it; select(it) }
-        if (placed.size == 1 && gridVisible) { gridVisible = false; sceneView.planeRenderer.isVisible = false }
+        if (gridVisible) { gridVisible = false; sceneView.planeRenderer.isVisible = false }
     }
 
     private fun makeModel(anchorNode: AnchorNode, item: CatalogItem): Placed? {
@@ -428,7 +430,7 @@ class MainActivity : AppCompatActivity() {
         placed.firstOrNull { it.web != null && it.web.tag == app.name }?.let { select(it); toast("${app.name} is already open"); return }
         lastWindowOpen = SystemClock.uptimeMillis()
         val w = 1080; val h = 1350
-        val web = WebApps.webView(this, app) { wv, editable -> if (editable) { kbTarget = wv; keyboard.open() } }.apply { layoutParams = FrameLayout.LayoutParams(w, h); tag = app.name }
+        val web = WebApps.webView(this, app) { wv, editable -> if (editable) { kbTarget = wv; openKeyboard() } }.apply { layoutParams = FrameLayout.LayoutParams(w, h); tag = app.name }
         // windows open 1.6 m away, spread left / right / up around you so they never stack
         val n = placed.count { p -> p.web != null }
         val slots = arrayOf(floatArrayOf(0f, 0f), floatArrayOf(-0.6f, 0f), floatArrayOf(0.6f, 0f), floatArrayOf(0f, 0.45f),
@@ -472,26 +474,158 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var refreshing = false
+    private val diag = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(120, 220, 255); textSize = 28f }
     private fun startWindowRefresh() {
         if (refreshing) return
         refreshing = true
         mainHandler.post(object : Runnable {
             override fun run() {
+                updateInvVP()
                 val vids = placed.filter { it.videoView != null && it.shot != null }
-                for (v in vids) try { v.videoView!!.getBitmap(v.shot!!); (v.content as ImageNode).bitmap = v.shot } catch (e: Exception) { Log.w(TAG, "video copy", e) }
+                for (v in vids) try {
+                    val bmp = v.shot!!
+                    v.videoView!!.getBitmap(bmp)
+                    cutHands(Canvas(bmp), v.content, 0.8f, 0.45f, bmp.width, bmp.height)
+                    (v.content as ImageNode).bitmap = bmp
+                } catch (e: Exception) { Log.w(TAG, "video copy", e) }
                 val wins = placed.filter { it.web != null && it.shot != null }
                 for (p in wins) try {
-                    val bmp = p.shot!!
+                    val bmp = p.shot!!; val web = p.web!!
+                    if (web.width == 0) { web.measure(View.MeasureSpec.makeMeasureSpec(p.webW, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(p.webH, View.MeasureSpec.EXACTLY)); web.layout(0, 0, p.webW, p.webH) }
                     val c = Canvas(bmp)
-                    c.scale(bmp.width.toFloat() / p.webW, bmp.height.toFloat() / p.webH)
-                    c.drawColor(Color.WHITE)
-                    p.web!!.draw(c)
+                    c.drawColor(Color.WHITE, android.graphics.PorterDuff.Mode.SRC)
+                    c.save(); c.scale(bmp.width.toFloat() / p.webW, bmp.height.toFloat() / p.webH); web.draw(c); c.restore()
+                    if (web.progress < 100) c.drawText("Loading ${web.progress}%  ${web.width}x${web.height}", 16f, bmp.height - 16f, diag)
+                    cutHands(c, p.content, p.webW / pxPerMeter, p.webH / pxPerMeter, bmp.width, bmp.height)
                     (p.content as ImageNode).bitmap = bmp
                 } catch (e: Exception) { Log.w(TAG, "window refresh", e) }
-                if (wins.isEmpty() && vids.isEmpty()) { refreshing = false; return }
-                mainHandler.postDelayed(this, 80)
+                // keyboard panel
+                val kn = kbNode; val kb = kbBitmap
+                if (kn != null && kb != null) {
+                    if (!keyboard.isOpen) closeKeyboard()
+                    else {
+                        val t = ((SystemClock.uptimeMillis() - kbOpenedAt) / 450f).coerceIn(0f, 1f)
+                        kn.scale = Scale(0.2f + 0.8f * (1f - (1f - t) * (1f - t)))
+                        if (keyboard.dirty || keyboard.animating) {
+                            keyboard.dirty = false
+                            kb.eraseColor(Color.TRANSPARENT)
+                            keyboard.draw(Canvas(kb))
+                            kn.bitmap = kb
+                        }
+                    }
+                }
+                if (wins.isEmpty() && vids.isEmpty() && kbNode == null) { refreshing = false; return }
+                mainHandler.postDelayed(this, 45)
             }
         })
+    }
+
+    // ---- projection helpers -------------------------------------------------
+    private var invVP = FloatArray(16); private var invOk = false
+    private fun updateInvVP() {
+        val frame = lastFrame ?: run { invOk = false; return }
+        val view = FloatArray(16); val proj = FloatArray(16); val vp = FloatArray(16)
+        frame.camera.getViewMatrix(view, 0); frame.camera.getProjectionMatrix(proj, 0, 0.05f, 50f)
+        Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
+        invOk = Matrix.invertM(invVP, 0, vp, 0)
+    }
+
+    /** Screen point -> (u, v) on a flat panel node (0..1 inside), or null if the ray misses its plane. */
+    private fun panelUV(node: Node, wM: Float, hM: Float, x: Float, y: Float, zOff: Float = 0.03f): FloatArray? {
+        if (!invOk) return null
+        val nx = 2f * x / sceneView.width - 1f; val ny = 1f - 2f * y / sceneView.height
+        fun un(z: Float): FloatArray { val o = FloatArray(4); Matrix.multiplyMV(o, 0, invVP, 0, floatArrayOf(nx, ny, z, 1f), 0); return floatArrayOf(o[0] / o[3], o[1] / o[3], o[2] / o[3]) }
+        val a = un(-1f); val b = un(1f)
+        val dir = floatArrayOf(b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        val q = node.worldQuaternion
+        val qp = Pose(floatArrayOf(0f, 0f, 0f), floatArrayOf(q.x, q.y, q.z, q.w))
+        val n = qp.zAxis; val ax = qp.xAxis; val ay = qp.yAxis
+        val c0 = node.worldPosition
+        val c = floatArrayOf(c0.x + n[0] * zOff, c0.y + n[1] * zOff, c0.z + n[2] * zOff)
+        val denom = dir[0] * n[0] + dir[1] * n[1] + dir[2] * n[2]
+        if (kotlin.math.abs(denom) < 1e-6f) return null
+        val t = ((c[0] - a[0]) * n[0] + (c[1] - a[1]) * n[1] + (c[2] - a[2]) * n[2]) / denom
+        if (t <= 0f) return null
+        val hx = a[0] + dir[0] * t - c[0]; val hy = a[1] + dir[1] * t - c[1]; val hz = a[2] + dir[2] * t - c[2]
+        val s = node.scale.x
+        val lx = (hx * ax[0] + hy * ax[1] + hz * ax[2]) / (wM * s); val ly = (hx * ay[0] + hy * ay[1] + hz * ay[2]) / (hM * s)
+        return floatArrayOf(lx + 0.5f, 0.5f - ly, t)
+    }
+
+    // ---- 3D holographic keyboard ----------------------------------------------
+    private var kbNode: ImageNode? = null
+    private var kbAnchor: AnchorNode? = null
+    private var kbBitmap: Bitmap? = null
+    private var kbOpenedAt = 0L
+    private val kbWm = 0.62f
+    private val kbHm get() = kbWm * KB_H / KB_W
+
+    private fun openKeyboard() {
+        if (kbNode != null) { keyboard.open(); return }
+        val frame = lastFrame ?: return; val session = sceneView.session ?: return
+        val cam = frame.camera.pose
+        val f = cam.zAxis
+        // 45 cm in front, 15 cm below your eyes, tilted back towards you like a desk keyboard
+        val pos = floatArrayOf(cam.tx() - f[0] * 0.45f, cam.ty() - f[1] * 0.45f - 0.15f, cam.tz() - f[2] * 0.45f)
+        val face = uprightPose(pos, floatArrayOf(f[0], 0f, f[2]))
+        val tilt = Pose.makeRotation(floatArrayOf(-kotlin.math.sin(Math.toRadians(17.5)).toFloat(), 0f, 0f, kotlin.math.cos(Math.toRadians(17.5)).toFloat()))
+        val anchor = try { session.createAnchor(face.compose(tilt)) } catch (e: Exception) { return }
+        val an = AnchorNode(sceneView.engine, anchor).apply { visibleTrackingStates = setOf(TrackingState.TRACKING, TrackingState.PAUSED); isEditable = false; isPositionEditable = false }
+        sceneView.addChildNode(an)
+        val bmp = Bitmap.createBitmap(KB_W, KB_H, Bitmap.Config.ARGB_8888)
+        val node = ImageNode(materialLoader = sceneView.materialLoader, bitmap = bmp, size = Size(kbWm, kbHm),
+            center = Position(), normal = io.github.sceneview.math.Direction(z = 1f)).apply { isEditable = false; scale = Scale(0.2f) }
+        an.addChildNode(node)
+        kbNode = node; kbAnchor = an; kbBitmap = bmp; kbOpenedAt = SystemClock.uptimeMillis()
+        keyboard.open()
+        if (::toolbar.isInitialized) toolbar.visibility = View.GONE
+        startWindowRefresh()
+    }
+
+    private fun closeKeyboard() {
+        keyboard.close()
+        kbAnchor?.let { sceneView.removeChildNode(it); try { it.anchor.detach() } catch (_: Exception) {}; it.destroy() }
+        kbAnchor = null; kbNode = null; kbBitmap = null
+    }
+
+    private fun toggleKeyboard() = if (kbNode != null) closeKeyboard() else openKeyboard()
+
+    /** Screen point -> keyboard pixel, or null if not on the keyboard. */
+    private fun kbPixel(x: Float, y: Float): FloatArray? {
+        val n = kbNode ?: return null
+        val uv = panelUV(n, kbWm, kbHm, x, y, 0f) ?: return null
+        if (uv[0] !in 0f..1f || uv[1] !in 0f..1f) return null
+        return floatArrayOf(uv[0] * KB_W, uv[1] * KB_H)
+    }
+
+    // ---- real hand in front: cut a hand-shaped hole in screens so the live camera hand shows through
+    private val holePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
+        strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    }
+
+    private fun cutHands(c: Canvas, node: Node, wM: Float, hM: Float, bw: Int, bh: Int) {
+        for (hand in handsOnScreen) {
+            if (hand.size < 21) continue
+            val px = FloatArray(42); var inside = false
+            for (i in 0 until 21) {
+                val uv = panelUV(node, wM, hM, hand[i].x, hand[i].y) ?: return
+                px[i * 2] = uv[0] * bw; px[i * 2 + 1] = uv[1] * bh
+                if (uv[0] in -0.3f..1.3f && uv[1] in -0.3f..1.3f) inside = true
+            }
+            if (!inside) continue
+            val palm = hypot(px[0] - px[18], px[1] - px[19])
+            holePaint.style = Paint.Style.STROKE; holePaint.strokeWidth = palm * 0.34f
+            for ((a, b) in HandOverlayView.BONES) c.drawLine(px[a * 2], px[a * 2 + 1], px[b * 2], px[b * 2 + 1], holePaint)
+            holePaint.style = Paint.Style.FILL
+            val palmPath = android.graphics.Path().apply {
+                moveTo(px[0], px[1]); for (i in intArrayOf(1, 5, 9, 13, 17)) lineTo(px[i * 2], px[i * 2 + 1]); close()
+            }
+            c.drawPath(palmPath, holePaint)
+            // wrist / arm below the palm
+            holePaint.style = Paint.Style.STROKE; holePaint.strokeWidth = palm * 0.8f
+            c.drawLine(px[0], px[1], px[0] + (px[0] - px[18]) * 1.5f, px[1] + (px[1] - px[19]) * 1.5f, holePaint)
+        }
     }
 
     /** Screen point -> (window, pixel x, pixel y) on that window's web page, nearest window first. */
@@ -549,7 +683,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun clearAll() {
         while (placed.isNotEmpty()) { selected = placed.last(); removeSelected() }
-        gridVisible = true; sceneView.planeRenderer.isVisible = true
     }
 
     private fun scaleSelected(f: Float) { selected?.content?.let { it.scale = Scale((it.scale.x * f).coerceIn(0.2f, 30f)) } }
@@ -637,6 +770,7 @@ class MainActivity : AppCompatActivity() {
     private var prevSpan = 0f
     private var prevAngle = 0f
 
+    private var kbTouch = false
     private var resizing: Placed? = null; private var resizeCenter = PointF(); private var resizeD0 = 1f; private var resizeS0 = 1f
     private var webTouch: Placed? = null; private var webDownAt = 0L; private var longPress: Runnable? = null
     private var downX = 0f; private var downY = 0f; private var downTime = 0L; private var multi = false
@@ -645,6 +779,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun touchLayerImpl(e: MotionEvent): Boolean {
         if (menu.isOpen) return false
+        if (kbTouch) {
+            val k = kbPixel(e.x, e.y)
+            when (e.actionMasked) {
+                MotionEvent.ACTION_MOVE -> if (k != null) keyboard.hoverPx(k[0], k[1]) else keyboard.clearHover()
+                MotionEvent.ACTION_UP -> { if (k != null) keyboard.pressAt(k[0], k[1]); keyboard.clearHover(); kbTouch = false }
+                MotionEvent.ACTION_CANCEL -> { keyboard.clearHover(); kbTouch = false }
+            }
+            return true
+        }
         resizing?.let { r ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_MOVE -> {
@@ -677,6 +820,7 @@ class MainActivity : AppCompatActivity() {
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x; downY = e.y; downTime = e.eventTime; multi = false
                 if (palmShown && palmPhone.tapAt(e.x, e.y)) return true
+                kbPixel(e.x, e.y)?.let { k -> keyboard.hoverPx(k[0], k[1]); kbTouch = true; return true }
                 val wh = hitWindow(e.x, e.y)
                 if (wh != null) {
                     val fx = wh.second / wh.first.webW; val fy = wh.third / wh.first.webH
@@ -761,6 +905,7 @@ class MainActivity : AppCompatActivity() {
 
     // ---- gesture state
     private var palmShown = false
+    @Volatile private var handsOnScreen: List<List<PointF>> = emptyList()
     private val airPinch = booleanArrayOf(false, false)
     private var gestureSince = 0L
     private var gestureHeld = HandGesture.NONE
@@ -772,7 +917,6 @@ class MainActivity : AppCompatActivity() {
         if (show == palmShown) return
         palmShown = show
         palmPhone.visibility = if (show) View.VISIBLE else View.GONE
-        handOverlay.showSkeleton = !show
     }
 
     /**
@@ -786,7 +930,8 @@ class MainActivity : AppCompatActivity() {
      */
     private fun onHand(pts: List<PointF>?, gesture: HandGesture) {
         val h = hands
-        handOverlay.update(pts, gesture, h?.handImage, h?.handImageMap ?: FloatArray(6), h?.rawHands ?: emptyList())
+        handOverlay.update(pts, gesture, null, FloatArray(6), emptyList())
+        handsOnScreen = listOfNotNull(pts, h?.secondHand)
         val now = SystemClock.uptimeMillis()
         menu.handStatus = when {
             h?.isReady != true -> "Hand tracking starting…"
@@ -806,22 +951,24 @@ class MainActivity : AppCompatActivity() {
         prevGesture = gesture
 
         // ---- keyboard: thumb + little finger (hold) opens / closes it
-        if (gesture == HandGesture.PINCH_LITTLE && held > 450 && !gestureFired) { gestureFired = true; keyboard.toggle(); return }
+        if (gesture == HandGesture.PINCH_LITTLE && held > 450 && !gestureFired) { gestureFired = true; toggleKeyboard(); return }
         // ---- air typing: hover a fingertip over a key, pinch to press (either hand)
-        if (keyboard.isOpen) {
+        if (keyboard.isOpen && kbNode != null) {
             val typingHands = listOfNotNull(h?.secondHand, pts)
-            var hoverTip: PointF? = null
+            var hovering = false
             for ((idx, hp) in typingHands.withIndex()) {
                 val ps = hypot(hp[0].x - hp[9].x, hp[0].y - hp[9].y).coerceAtLeast(1f)
                 val r = hypot(hp[4].x - hp[8].x, hp[4].y - hp[8].y) / ps
-                val tip = hp[8]
-                if (keyboard.contains(tip.x, tip.y) && hoverTip == null) hoverTip = tip
+                val uv = kbPixel(hp[8].x, hp[8].y)
+                if (uv != null && !hovering) { keyboard.hoverPx(uv[0], uv[1]); hovering = true }
                 val wasPinched = airPinch[idx]
-                if (!wasPinched && r < 0.28f) { airPinch[idx] = true; keyboard.airPress(PointF((hp[4].x + hp[8].x) / 2, (hp[4].y + hp[8].y) / 2)) }
-                else if (wasPinched && r > 0.45f) airPinch[idx] = false
+                if (!wasPinched && r < 0.28f) {
+                    airPinch[idx] = true
+                    kbPixel((hp[4].x + hp[8].x) / 2, (hp[4].y + hp[8].y) / 2)?.let { keyboard.pressAt(it[0], it[1]) }
+                } else if (wasPinched && r > 0.45f) airPinch[idx] = false
             }
-            keyboard.hoverAt(hoverTip)
-            if (hoverTip != null) return
+            if (!hovering) keyboard.clearHover()
+            if (hovering) return
         }
 
         val pinchPoint = PointF((pts[4].x + pts[8].x) / 2f, (pts[4].y + pts[8].y) / 2f)
@@ -860,7 +1007,8 @@ class MainActivity : AppCompatActivity() {
         if (handPinching) {
             moveGrab(pinchPoint.x, pinchPoint.y)
             val g = grabbing; val world = h?.mainWorld; val cam = lastFrame?.camera?.pose
-            if (g != null && world != null && cam != null && !g.item.onWall) {
+            if (g != null && world != null && cam != null && (!g.item.onWall || g.web != null)) {
+                if (g.web != null) g.floating = false
                 handWorldQuat(world, cam)?.let { hq ->
                     if (grabHandQ == null) { grabHandQ = hq; val oq = g.content.worldQuaternion; grabObjQ = floatArrayOf(oq.x, oq.y, oq.z, oq.w) }
                     val target = qMul(qMul(hq, qInv(grabHandQ!!)), grabObjQ!!)
@@ -906,7 +1054,7 @@ class MainActivity : AppCompatActivity() {
             val a = try { session.createAnchor(Pose(floatArrayOf(w.x, w.y, w.z), floatArrayOf(q.x, q.y, q.z, q.w))) } catch (e: Exception) { null } ?: return
             val old = g.anchorNode.anchor
             g.anchorNode.anchor = a; try { old.detach() } catch (_: Exception) {}
-            g.content.position = Position(); g.content.worldQuaternion = q; g.floating = true
+            g.content.position = Position(); g.content.worldQuaternion = q
             return
         }
         val hit = lastGrabHit ?: return
@@ -932,7 +1080,7 @@ class MainActivity : AppCompatActivity() {
     private fun onMenu(action: String) {
         when {
             action.startsWith("item:") -> {
-                Catalog.get(action.removePrefix("item:"))?.let { nextItem = it; toast("${it.label}: tap a ${if (it.onWall) "wall" else "surface"}") }
+                Catalog.get(action.removePrefix("item:"))?.let { nextItem = it; gridVisible = true; sceneView.planeRenderer.isVisible = true; toast("${it.label}: tap a ${if (it.onWall) "wall" else "surface"}") }
             }
             action == "place" -> pendingCenterPlace = true
             action == "bigger" -> scaleSelected(1.25f)
@@ -1008,5 +1156,5 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    companion object { private const val TAG = "3DU" }
+    companion object { private const val TAG = "3DU"; private const val KB_W = 1200; private const val KB_H = 720 }
 }
