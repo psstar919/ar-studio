@@ -87,8 +87,35 @@ object MeshImport {
         return pos to nor
     }
 
-    // ---------- GLB writer (one mesh, silver-metal material)
-    private fun glb(pos: FloatArray, nor: FloatArray): ByteArray {
+    // ---------- simple shapes for games (sphere, box, cylinder) with a colour
+    fun sphereGlb(r: Float, rgb: FloatArray, metal: Float = 0.2f, rough: Float = 0.3f, emissive: Boolean = false): ByteArray {
+        val seg = 24; val rings = 16; val p = ArrayList<Float>(); val n = ArrayList<Float>()
+        fun v(i: Int, j: Int): FloatArray { val th = Math.PI * i / rings; val ph = 2 * Math.PI * j / seg
+            return floatArrayOf((kotlin.math.sin(th) * kotlin.math.cos(ph)).toFloat(), kotlin.math.cos(th).toFloat(), (kotlin.math.sin(th) * kotlin.math.sin(ph)).toFloat()) }
+        for (i in 0 until rings) for (j in 0 until seg) {
+            val a = v(i, j); val b = v(i + 1, j); val c = v(i + 1, j + 1); val d = v(i, j + 1)
+            for (q in listOf(a, b, c, a, c, d)) { p += q.map { it * r }; n += q.toList() }
+        }
+        return glb(p.toFloatArray(), n.toFloatArray(), rgb, metal, rough, emissive)
+    }
+
+    fun boxGlb(sx: Float, sy: Float, sz: Float, rgb: FloatArray, metal: Float = 0.1f, rough: Float = 0.4f, emissive: Boolean = false, yOffset: Float = 0f): ByteArray {
+        val p = ArrayList<Float>(); val n = ArrayList<Float>()
+        val faces = arrayOf(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f), floatArrayOf(-1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, -1f),
+            floatArrayOf(0f, 1f, 0f, 0f, 0f, 1f, 1f, 0f, 0f), floatArrayOf(0f, -1f, 0f, 0f, 0f, -1f, 1f, 0f, 0f),
+            floatArrayOf(0f, 0f, 1f, 1f, 0f, 0f, 0f, 1f, 0f), floatArrayOf(0f, 0f, -1f, -1f, 0f, 0f, 0f, 1f, 0f))
+        for (f in faces) {
+            val corners = listOf(-1f to -1f, 1f to -1f, 1f to 1f, -1f to 1f).map { (u, w) ->
+                floatArrayOf((f[0] + f[3] * u + f[6] * w) * sx / 2, (f[1] + f[4] * u + f[7] * w) * sy / 2 + yOffset, (f[2] + f[5] * u + f[8] * w) * sz / 2) }
+            for (k in intArrayOf(0, 1, 2, 0, 2, 3)) { p += corners[k].toList(); n += listOf(f[0], f[1], f[2]) }
+        }
+        return glb(p.toFloatArray(), n.toFloatArray(), rgb, metal, rough, emissive)
+    }
+
+    // ---------- GLB writer (one mesh, one material)
+    private fun glb(pos: FloatArray, nor: FloatArray): ByteArray = glb(pos, nor, floatArrayOf(0.86f, 0.88f, 0.92f), 0.85f, 0.25f, false)
+
+    fun glb(pos: FloatArray, nor: FloatArray, rgb: FloatArray, metal: Float, rough: Float, emissive: Boolean): ByteArray {
         val n = pos.size / 3
         val mn = floatArrayOf(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE)
         val mx = floatArrayOf(-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
@@ -99,7 +126,7 @@ object MeshImport {
         val binLen = n * 24
         val json = """{"asset":{"version":"2.0","generator":"3D Universe"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
 "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"material":0}]}],
-"materials":[{"doubleSided":true,"pbrMetallicRoughness":{"baseColorFactor":[0.86,0.88,0.92,1],"metallicFactor":0.85,"roughnessFactor":0.25}}],
+"materials":[{"doubleSided":true,${if (emissive) "\"emissiveFactor\":[${rgb[0]},${rgb[1]},${rgb[2]}]," else ""}"pbrMetallicRoughness":{"baseColorFactor":[${rgb[0]},${rgb[1]},${rgb[2]},1],"metallicFactor":$metal,"roughnessFactor":$rough}}],
 "accessors":[{"bufferView":0,"componentType":5126,"count":$n,"type":"VEC3","min":[${mn[0]},${mn[1]},${mn[2]}],"max":[${mx[0]},${mx[1]},${mx[2]}]},
 {"bufferView":1,"componentType":5126,"count":$n,"type":"VEC3"}],
 "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":${n * 12},"target":34962},{"buffer":0,"byteOffset":${n * 12},"byteLength":${n * 12},"target":34962}],

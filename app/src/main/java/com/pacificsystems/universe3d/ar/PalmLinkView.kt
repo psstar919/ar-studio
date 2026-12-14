@@ -34,6 +34,7 @@ class PalmLinkView(context: Context, private val onButton: (String) -> Unit) : V
     private var calib = 0f                  // 0..1 calibration progress
     private var calibStart = 0L
     var linked = false; private set
+    var showPoints = true
     private var linkedAt = 0L
     private var menuShown = false
     private var menuAlpha = 0f
@@ -41,7 +42,7 @@ class PalmLinkView(context: Context, private val onButton: (String) -> Unit) : V
     private var twoHands = false
     private var lastSeen = 0L
 
-    private val buttons = listOf("3D VIEWER" to "◈", "VISION" to "◎", "MUSIC" to "♫", "KEYBOARD" to "⌨", "HOLO" to "✦", "SETTINGS" to "⚙", "CLOSE" to "✕")
+    private val buttons = listOf("3D VIEWER" to "◈", "VISION" to "◎", "MUSIC" to "♫", "GAMES" to "◆", "HOLO" to "✦", "KEYBOARD" to "⌨", "SETTINGS" to "⚙", "CLOSE" to "✕")
     private var hover = -1; private var hoverSince = 0L; private var lastPress = 0L
     private var pressed = -1; private var pressedAt = 0L
     private var touchPoint: PointF? = null
@@ -187,7 +188,7 @@ class PalmLinkView(context: Context, private val onButton: (String) -> Unit) : V
         if (menuAlpha > 0.02f && haveMenuPos) drawMenu(c, now)
 
         // live hand tracking: all 21 points on each hand
-        if (linked) for (h in hands) h.pts?.let { p ->
+        if (linked && showPoints) for (h in hands) h.pts?.let { p ->
             neon.alpha = 150
             for ((x, y) in BONES) c.drawLine(p[x].x, p[x].y, p[y].x, p[y].y, neon)
             for (pt in p) c.drawCircle(pt.x, pt.y, 5f, dot)
