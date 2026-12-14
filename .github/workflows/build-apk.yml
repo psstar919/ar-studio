@@ -48,8 +48,8 @@ jobs:
       - name: Publish APK (direct phone download)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: universe3d-v2-full-${{ github.run_number }}
-          name: 3D Universe v2 full (build ${{ github.run_number }})
+          tag_name: universe3d-v2-apps-${{ github.run_number }}
+          name: 3D Universe v2 + Apps (build ${{ github.run_number }})
           target_commitish: ${{ github.sha }}
           make_latest: false
           files: 3DUniverseAR.apk

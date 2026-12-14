@@ -42,7 +42,7 @@ class PalmLinkView(context: Context, private val onButton: (String) -> Unit) : V
     private var twoHands = false
     private var lastSeen = 0L
 
-    private val buttons = listOf("3D VIEWER" to "◈", "VISION" to "◎", "MUSIC" to "♫", "GAMES" to "◆", "HOLO" to "✦", "KEYBOARD" to "⌨", "SETTINGS" to "⚙", "CLOSE" to "✕")
+    private val buttons = listOf("3D VIEWER" to "◈", "VISION" to "◎", "MUSIC" to "♫", "GAMES" to "◆", "HOLO" to "✦", "KEYBOARD" to "⌨", "APPS" to "▣", "SETTINGS" to "⚙", "CLOSE" to "✕")
     private var hover = -1; private var hoverSince = 0L; private var lastPress = 0L
     private var pressed = -1; private var pressedAt = 0L
     private var touchPoint: PointF? = null

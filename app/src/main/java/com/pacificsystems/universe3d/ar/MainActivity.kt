@@ -1,6 +1,15 @@
 package com.pacificsystems.universe3d.ar
 
 import android.Manifest
+import android.content.Intent
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.view.Surface
+import android.view.TextureView
+import rikka.shizuku.Shizuku
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -90,6 +99,20 @@ class MainActivity : AppCompatActivity() {
     private var noteText = ""
     private var timerRunning = false; private var timerStart = 0L; private var timerAccum = 0L
 
+    // ---- real apps inside (through Shizuku)
+    private class AppWin(val entry: AppBridge.AppEntry, val tv: TextureView, val frame: Bitmap, val canvas: Canvas) {
+        var vd: VirtualDisplay? = null; var displayId = -1; var typed = ""
+    }
+    private val appWins = LinkedHashMap<Item, AppWin>()
+    private var pendingApp: AppBridge.AppEntry? = null
+    private var focusedApp: Item? = null
+    private var appTouch: Item? = null; private var appDownUV = floatArrayOf(0f, 0f)
+    private var appBar = false; private var barU = 0f
+    private val APP_W = 600; private val APP_H = 1200; private val APP_BAR = 84; private val APP_DPI = 260
+    private val shizukuListener = Shizuku.OnRequestPermissionResultListener { _, r ->
+        main.post { if (r == PackageManager.PERMISSION_GRANTED) chooseApp() else toast("Shizuku permission is needed for APPS") }
+    }
+
     private val camPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) setup() else { toast("Camera permission is needed"); finish() }
     }
@@ -134,6 +157,9 @@ class MainActivity : AppCompatActivity() {
         root.addView(joystick, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         keyboard = HoloKeyboardView(this) { k -> onKey(k) }
         root.addView(keyboard, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        try { Shizuku.addRequestPermissionResultListener(shizukuListener) } catch (_: Throwable) {}
+        AppBridge.onError = { msg -> main.post { toast(msg) } }
 
         palmLink = PalmLinkView(this) { b -> onMenuButton(b) }
         root.addView(palmLink, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -193,7 +219,7 @@ class MainActivity : AppCompatActivity() {
         val tracking = frame.camera.trackingState == TrackingState.TRACKING
         hint.text = when {
             !tracking -> "Move the phone slowly to scan the room"
-            pendingFile != null || pendingHolo != null -> "Tap where to put it  •  on a surface, or empty space = in the air"
+            pendingFile != null || pendingHolo != null || pendingApp != null -> "Tap where to put it  •  on a surface, or empty space = in the air"
             gameMode == "gravity" -> "GRAVITY: tap to throw orbs"
             gameMode == "blocks" -> "BUILDER: tap a surface to build, tap a block to stack on it"
             gameMode == "race" -> "RACER: drive with the stick, hold BOOST"
@@ -225,6 +251,7 @@ class MainActivity : AppCompatActivity() {
             "HOLO" -> chooseHolo()
             "KEYBOARD" -> { if (keyboard.isOpen) keyboard.close() else { keyboard.open(); if (keyboard.preview.isEmpty()) keyboard.preview = noteText } }
             "SETTINGS" -> settings()
+            "APPS" -> openApps()
             "CLOSE" -> {}
         }
     }
@@ -377,6 +404,9 @@ class MainActivity : AppCompatActivity() {
         main.post(object : Runnable {
             override fun run() {
                 for (it in items) if (it.tv != null && it.shot != null) try { it.tv.getBitmap(it.shot); (it.node as ImageNode).bitmap = it.shot } catch (_: Exception) {}
+                for ((it, w) in appWins) if (w.vd != null && w.tv.isAvailable) try {
+                    w.tv.getBitmap(w.frame); w.canvas.drawBitmap(w.frame, 0f, APP_BAR.toFloat(), null); (it.node as ImageNode).bitmap = it.shot
+                } catch (_: Exception) {}
                 if (frameTick++ % 6 == 0) for (it in items) if (it.kind.startsWith("holo:") && it.shot != null) try {
                     when (it.kind) {
                         "holo:clock" -> HoloDraw.clock(it.shot); "holo:calendar" -> HoloDraw.calendar(it.shot)
@@ -410,6 +440,143 @@ class MainActivity : AppCompatActivity() {
     private fun glbBuffer(b: ByteArray) = ByteBuffer.allocateDirect(b.size).order(ByteOrder.nativeOrder()).put(b).also { it.rewind() }
 
     // =====================================================================================================
+    // APPS: your real installed apps as floating screens (social, video, chat; never banking)
+    // =====================================================================================================
+
+    private fun openApps() {
+        when {
+            AppBridge.granted() -> chooseApp()
+            AppBridge.running() -> AppBridge.request(77)
+            else -> shizukuSetup()
+        }
+    }
+
+    private fun shizukuSetup() {
+        val has = AppBridge.installed(this)
+        val msg = """To open your real apps (WhatsApp, YouTube, Instagram...) inside 3D Universe, a free helper app called Shizuku is needed. One-time setup:
+
+1. Install Shizuku from Play Store.
+2. Settings > About phone > Software information > tap Build number 7 times.
+3. Settings > Developer options > turn ON Wireless debugging.
+4. Open Shizuku > Start (via Wireless debugging) > Pairing, and follow its steps.
+5. Come back here and press APPS again, then tap Allow.
+
+After a phone restart, open Shizuku and press Start again."""
+        android.app.AlertDialog.Builder(this).setTitle("APPS: one-time setup").setMessage(msg)
+            .setPositiveButton(if (has) "Open Shizuku" else "Get Shizuku") { _, _ ->
+                try {
+                    if (has) startActivity(packageManager.getLaunchIntentForPackage(AppBridge.SHIZUKU_PKG))
+                    else try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${AppBridge.SHIZUKU_PKG}"))) }
+                    catch (_: Exception) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=${AppBridge.SHIZUKU_PKG}"))) }
+                } catch (e: Exception) { toast("Could not open: ${e.message}") }
+            }
+            .setNegativeButton("Later", null).show()
+    }
+
+    private fun chooseApp() {
+        val apps = AppBridge.listApps(this)
+        if (apps.isEmpty()) { toast("No apps found"); return }
+        android.app.AlertDialog.Builder(this).setTitle("Open an app in 3D").setItems(apps.map { it.label }.toTypedArray()) { _, i ->
+            pendingApp = apps[i]; sceneView.planeRenderer.isVisible = true; toast("Tap where to put ${apps[i].label}")
+        }.show()
+    }
+
+    private fun barFrac() = APP_BAR.toFloat() / (APP_H + APP_BAR)
+
+    private fun drawBar(c: Canvas, label: String) {
+        val w = APP_W.toFloat(); val b = APP_BAR.toFloat()
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.shader = LinearGradient(0f, 0f, w, 0f, Color.rgb(8, 30, 60), Color.rgb(45, 12, 80), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w, b, p); p.shader = null
+        p.color = Color.rgb(80, 225, 255); p.strokeWidth = 4f; c.drawLine(0f, b - 2f, w, b - 2f, p)
+        p.textAlign = Paint.Align.CENTER; p.isFakeBoldText = true; p.textSize = 46f
+        c.drawText("◀", w * 0.075f, b * 0.7f, p)
+        c.drawText("⌨", w * 0.775f, b * 0.7f, p)
+        p.color = Color.rgb(255, 90, 120); c.drawText("✕", w * 0.925f, b * 0.7f, p)
+        p.color = Color.WHITE; p.textSize = 32f; c.drawText(label.take(18), w * 0.43f, b * 0.64f, p)
+    }
+
+    private fun placeApp(x: Float, y: Float) {
+        val e = pendingApp ?: return
+        val an = anchorAt(poseAt(x, y) ?: return) ?: run { toast("Could not place here"); return }
+        val tv = TextureView(this).apply { layoutParams = FrameLayout.LayoutParams(APP_W, APP_H) }
+        val frame = Bitmap.createBitmap(APP_W, APP_H, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(5, 10, 20)) }
+        val shot = Bitmap.createBitmap(APP_W, APP_H + APP_BAR, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(shot); drawBar(canvas, e.label); canvas.drawBitmap(frame, 0f, APP_BAR.toFloat(), null)
+        val hM = 0.8f; val wM = hM * APP_W / (APP_H + APP_BAR)
+        val node = ImageNode(materialLoader = sceneView.materialLoader, bitmap = shot, size = Size(wM, hM),
+            center = Position(0f, hM / 2f, 0.01f), normal = Direction(z = 1f)).apply { isEditable = false }
+        an.addChildNode(node)
+        val item = Item(an, node, "app", wM, hM, shot = shot)
+        val win = AppWin(e, tv, frame, canvas)
+        appWins[item] = win; items += item; select(item); focusedApp = item
+        tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, a: Int, b: Int) {
+                if (win.vd != null) return
+                st.setDefaultBufferSize(APP_W, APP_H)
+                val dm = getSystemService(DisplayManager::class.java)
+                val surface = Surface(st)
+                val vd = try { dm.createVirtualDisplay("3DU-${e.label}", APP_W, APP_H, APP_DPI, surface, 8 or 64 or 256) }
+                catch (ex: Exception) { Log.w(TAG, "vd flags", ex); try { dm.createVirtualDisplay("3DU-${e.label}", APP_W, APP_H, APP_DPI, surface, 8) } catch (ex2: Exception) { null } }
+                if (vd == null) { toast("Could not make a screen for ${e.label}"); return }
+                win.vd = vd; win.displayId = vd.display.displayId
+                AppBridge.launch(win.displayId, e)
+            }
+            override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, a: Int, b: Int) {}
+            override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture) = false
+            override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+        }
+        mediaHost.addView(tv)
+        pendingApp = null; sceneView.planeRenderer.isVisible = false; SciFiSound.open()
+    }
+
+    /** Screen point -> (u, v) on an upright panel item (0..1, v from the top). */
+    private fun panelUV(it: Item, x: Float, y: Float): FloatArray? {
+        val frame = lastFrame ?: return null; val r = screenRay(frame, x, y) ?: return null
+        val n = it.node; val q = n.worldQuaternion; val qp = Pose(floatArrayOf(0f, 0f, 0f), floatArrayOf(q.x, q.y, q.z, q.w))
+        val nz = qp.zAxis; val ax = qp.xAxis; val ay = qp.yAxis; val o = n.worldPosition; val s = n.scale.x.coerceAtLeast(0.01f)
+        val den = r[3] * nz[0] + r[4] * nz[1] + r[5] * nz[2]; if (abs(den) < 1e-6f) return null
+        val t = ((o.x - r[0]) * nz[0] + (o.y - r[1]) * nz[1] + (o.z - r[2]) * nz[2]) / den; if (t <= 0f) return null
+        val hx = r[0] + r[3] * t - o.x; val hy = r[1] + r[4] * t - o.y; val hz = r[2] + r[5] * t - o.z
+        val u = (hx * ax[0] + hy * ax[1] + hz * ax[2]) / s / it.wM + 0.5f
+        val v = 1f - (hx * ay[0] + hy * ay[1] + hz * ay[2]) / s / it.hM
+        return floatArrayOf(u, v)
+    }
+
+    private fun appHit(x: Float, y: Float): Pair<Item, FloatArray>? {
+        val cam = lastFrame?.camera?.pose ?: return null
+        return appWins.keys.mapNotNull { it -> panelUV(it, x, y)?.takeIf { uv -> uv[0] in 0f..1f && uv[1] in 0f..1f }?.let { uv -> it to uv } }
+            .minByOrNull { (it, _) -> val w = it.node.worldPosition; (w.x - cam.tx()).let { d -> d * d } + (w.y - cam.ty()).let { d -> d * d } + (w.z - cam.tz()).let { d -> d * d } }
+    }
+
+    private fun appPx(uv: FloatArray): IntArray {
+        val bf = barFrac()
+        return intArrayOf((uv[0].coerceIn(0f, 1f) * APP_W).toInt().coerceIn(0, APP_W - 1),
+            (((uv[1] - bf) / (1f - bf)).coerceIn(0f, 1f) * APP_H).toInt().coerceIn(0, APP_H - 1))
+    }
+
+    /** Your finger on the app screen becomes a real tap / scroll / long-press inside the app. */
+    private fun appGesture(it: Item, e: MotionEvent) {
+        val w = appWins[it] ?: return; if (w.displayId < 0) return
+        val a = appPx(appDownUV); val b = appPx(panelUV(it, e.x, e.y) ?: appDownUV)
+        val moved = hypot(e.x - downX, e.y - downY); val dur = e.eventTime - downT
+        when {
+            moved < 25f && dur < 500 -> AppBridge.tap(w.displayId, a[0], a[1])
+            moved < 25f -> AppBridge.swipe(w.displayId, a[0], a[1], a[0], a[1], dur.coerceAtLeast(700))
+            else -> AppBridge.swipe(w.displayId, a[0], a[1], b[0], b[1], dur.coerceIn(80, 700))
+        }
+    }
+
+    private fun barAction(it: Item, u: Float) {
+        val w = appWins[it] ?: return
+        when {
+            u < 0.15f -> if (w.displayId >= 0) { AppBridge.key(w.displayId, 4); SciFiSound.tap(1) }
+            u in 0.70f..0.85f -> { focusedApp = it; keyboard.open(); keyboard.preview = "→ ${w.entry.label}" }
+            u > 0.85f -> { select(it); removeSelected(); SciFiSound.close() }
+        }
+    }
+
+    // =====================================================================================================
     // HOLO tools: clock, timer, note, calendar
     // =====================================================================================================
 
@@ -440,7 +607,20 @@ class MainActivity : AppCompatActivity() {
     // KEYBOARD: one-hand sci-fi keyboard; text goes into your Holo Note
     // =====================================================================================================
 
+    private val flushTyped = Runnable { for (w in appWins.values) flushText(w) }
+    private fun flushText(w: AppWin) { if (w.typed.isNotEmpty() && w.displayId >= 0) { AppBridge.text(w.displayId, w.typed); w.typed = "" } }
+
     private fun onKey(k: String) {
+        val w = focusedApp?.let { appWins[it] }
+        if (w != null && w.displayId >= 0) {
+            when (k) {
+                "\b" -> { flushText(w); AppBridge.key(w.displayId, 67) }
+                "\n" -> { flushText(w); AppBridge.key(w.displayId, 66) }
+                else -> { w.typed += k; main.removeCallbacks(flushTyped); main.postDelayed(flushTyped, 350) }
+            }
+            keyboard.preview = "→ ${w.entry.label}"
+            return
+        }
         noteText = when (k) { "\b" -> noteText.dropLast(1); "\n" -> "$noteText "; else -> noteText + k }
         keyboard.preview = noteText
         if (items.none { it.kind == "holo:note" }) {
@@ -663,6 +843,8 @@ class MainActivity : AppCompatActivity() {
     private fun removeSelected() {
         val s = selected ?: return
         s.player?.release(); s.tv?.let { mediaHost.removeView(it) }
+        appWins.remove(s)?.let { w -> try { w.vd?.release() } catch (_: Exception) {}; mediaHost.removeView(w.tv) }
+        if (focusedApp == s) focusedApp = null
         sceneView.removeChildNode(s.anchorNode); try { s.anchorNode.anchor.detach() } catch (_: Exception) {}
         s.anchorNode.destroy(); items.remove(s); select(items.lastOrNull())
     }
@@ -678,9 +860,15 @@ class MainActivity : AppCompatActivity() {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x; downY = e.y; downT = e.eventTime; multi = false
+                if (pendingFile == null && pendingHolo == null && pendingApp == null && gameMode == null) appHit(e.x, e.y)?.let { (it, uv) ->
+                    select(it); focusedApp = it
+                    if (uv[1] < barFrac()) { appBar = true; barU = uv[0]; if (barU in 0.15f..0.70f && !it.locked) beginMove(it) }
+                    else { appTouch = it; appDownUV = uv }
+                    return true
+                }
                 if (pendingFile == null && pendingHolo == null && gameMode == null) pick(e.x, e.y)?.let { select(it); if (!it.locked) beginMove(it) }
             }
-            MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) { multi = true; endMove(); span0 = span(e); ang0 = angle(e) }
+            MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) { multi = true; appTouch = null; appBar = false; endMove(); span0 = span(e); ang0 = angle(e) }
             MotionEvent.ACTION_MOVE -> {
                 if (e.pointerCount >= 2 && selected?.locked == false) {
                     val sp = span(e); val an = angle(e)
@@ -691,17 +879,20 @@ class MainActivity : AppCompatActivity() {
             MotionEvent.ACTION_POINTER_UP -> span0 = 0f
             MotionEvent.ACTION_UP -> {
                 val tap = !multi && hypot(e.x - downX, e.y - downY) < 25f && e.eventTime - downT < 400
+                appTouch?.let { it -> appTouch = null; appGesture(it, e); return true }
+                if (appBar) { appBar = false; endMove(); if (tap) selected?.let { barAction(it, barU) }; return true }
                 endMove()
                 if (tap) {
                     when {
                         pendingFile != null -> placePending(e.x, e.y)
                         pendingHolo != null -> placeHolo(e.x, e.y)
+                        pendingApp != null -> placeApp(e.x, e.y)
                         gameMode != null -> gameTap(e.x, e.y)
-                        else -> { val it = pick(e.x, e.y); if (it == null) select(null) else if (it.kind == "holo:timer") toggleTimer() }
+                        else -> { val it = pick(e.x, e.y); if (it == null) select(null) else { if (it.kind != "app") focusedApp = null; if (it.kind == "holo:timer") toggleTimer() } }
                     }
                 }
             }
-            MotionEvent.ACTION_CANCEL -> endMove()
+            MotionEvent.ACTION_CANCEL -> { endMove(); appTouch = null; appBar = false }
         }
         return true
     }
@@ -889,7 +1080,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
-    override fun onDestroy() { hands?.close(); if (::synth.isInitialized) synth.release(); items.forEach { it.player?.release() }; super.onDestroy() }
+    override fun onDestroy() { hands?.close(); appWins.values.forEach { try { it.vd?.release() } catch (_: Exception) {} }; AppBridge.close(); try { Shizuku.removeRequestPermissionResultListener(shizukuListener) } catch (_: Throwable) {}; if (::synth.isInitialized) synth.release(); items.forEach { it.player?.release() }; super.onDestroy() }
 
     companion object { private const val TAG = "3DU" }
 }
