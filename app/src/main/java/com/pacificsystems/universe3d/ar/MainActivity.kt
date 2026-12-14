@@ -405,7 +405,7 @@ class MainActivity : AppCompatActivity() {
             override fun run() {
                 for (it in items) if (it.tv != null && it.shot != null) try { it.tv.getBitmap(it.shot); (it.node as ImageNode).bitmap = it.shot } catch (_: Exception) {}
                 for ((it, w) in appWins) if (w.vd != null && w.tv.isAvailable) try {
-                    w.tv.getBitmap(w.frame); w.canvas.drawBitmap(w.frame, 0f, APP_BAR.toFloat(), null); (it.node as ImageNode).bitmap = it.shot
+                    w.tv.getBitmap(w.frame); w.canvas.drawBitmap(w.frame, 0f, APP_BAR.toFloat(), null); (it.node as ImageNode).bitmap = it.shot!!
                 } catch (_: Exception) {}
                 if (frameTick++ % 6 == 0) for (it in items) if (it.kind.startsWith("holo:") && it.shot != null) try {
                     when (it.kind) {
