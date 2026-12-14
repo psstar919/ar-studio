@@ -30,7 +30,12 @@ jobs:
             https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
 
       - name: Build APK
-        run: gradle :app:assembleRelease --stacktrace
+        run: |
+          for i in 1 2 3 4; do
+            gradle :app:assembleRelease --stacktrace && exit 0
+            echo "Build attempt $i failed, waiting before retry"; sleep 90
+          done
+          exit 1
 
       - uses: actions/upload-artifact@v4
         with:
