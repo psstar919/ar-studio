@@ -166,7 +166,8 @@ class MainActivity : AppCompatActivity() {
         val rail = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(8, 8, 8, 8)
             background = GradientDrawable().apply { setColor(Color.argb(170, 3, 14, 26)); cornerRadius = 36f; setStroke(2, Color.argb(120, 90, 230, 255)) } }
         val scroll = ScrollView(this).apply { addView(rail); isVerticalScrollBarEnabled = false }
-        root.addView(scroll, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply { setMargins(0, 160, 14, 40) })
+        root.addView(scroll, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply { setMargins(0, 150, 14, 190) })
+        buildDrawBar(root)
 
         fun btn(icon: String, label: String, repeat: Boolean = false, a: () -> Unit) = TextView(this).apply {
             text = "$icon\n$label"; gravity = Gravity.CENTER; textSize = 10f; setTextColor(Color.rgb(150, 240, 255))
@@ -202,7 +203,7 @@ class MainActivity : AppCompatActivity() {
         hands = HandTracker(this) { pts, g -> runOnUiThread { try { onHand(pts, g) } catch (e: Exception) { Log.e(TAG, "hand", e) } } }
     }
 
-    private fun setMode(m: String) { mode = m; refreshButtons(); if (m == "draw") toast("DRAW: drag a line on the stage. End where you started = solid shape. Or pinch in the air to draw in 3D") }
+    private fun setMode(m: String) { mode = m; if (m != "draw") clearDraw(); refreshButtons(); refreshDraw(); if (m == "draw") toolTip() }
 
     private fun refreshButtons() {
         for ((k, b) in modeBtns) (b.background as GradientDrawable).setColor(if (k == mode) Color.argb(200, 30, 170, 230) else Color.argb(60, 40, 140, 200))
@@ -234,7 +235,7 @@ class MainActivity : AppCompatActivity() {
         hint.text = when {
             !tracking -> "Move your phone slowly to see the room"
             stage == null -> "Point at a floor or table, then TAP to set your design stage"
-            mode == "draw" -> "DRAW • drag on the stage  •  close the outline = solid  •  pinch in air = 3D tube"
+            mode == "draw" -> "DRAW ${drawTool.uppercase()} on the ${if (drawPlane == "floor") "floor" else "wall plane"} • pinch in the air = 3D tube"
             sel == null -> "${objs.size} objects • tap ＋ ADD, or tap an object to select"
             else -> "${mode.uppercase()} ${sel!!.name} • drag anywhere with one thumb • 2 fingers = size + turn"
         }
@@ -454,21 +455,21 @@ class MainActivity : AppCompatActivity() {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x; downY = e.y; downT = e.eventTime; multi = false; dragging = false; dragPushed = false; lastX = e.x; lastY = e.y
-                if (stage != null && mode == "draw") { strokePts.clear(); addStrokeTouch(e.x, e.y) }
+                if (stage != null && mode == "draw") drawDown(e.x, e.y)
                 else if (stage != null) {
                     pickObj(e.x, e.y)?.let { if (it !== sel) select(it) }
                     sel?.let { beginDrag(it, e.x, e.y) }
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
-                multi = true; strokePts.clear()
+                multi = true; if (mode == "draw" && drawTool != "poly") clearDraw()
                 sel?.let { s -> pushUndo(); span0 = span(e); ang0 = angle(e); scl0 = s.scl.copyOf(); rot0 = s.rot.copyOf() }
             }
             MotionEvent.ACTION_MOVE -> {
                 if (e.pointerCount >= 2) sel?.let { s ->
                     if (span0 > 10f) { val f = span(e) / span0; for (k in 0..2) s.scl[k] = (scl0[k] * f).coerceIn(0.0002f, 200f) }
                     val q = axisQuat(0f, 1f, 0f, -(angle(e) - ang0)); s.rot = qMul(q, rot0); applyT(s)
-                } else if (mode == "draw" && stage != null) addStrokeTouch(e.x, e.y)
+                } else if (mode == "draw" && stage != null && !multi) drawMove(e.x, e.y)
                 else if (sel != null && !multi && hypot(e.x - downX, e.y - downY) > 10f) {
                     if (!dragPushed) { pushUndo(); dragPushed = true }
                     dragging = true; dragTo(sel!!, e.x, e.y)
@@ -479,13 +480,13 @@ class MainActivity : AppCompatActivity() {
                 val tap = !multi && hypot(e.x - downX, e.y - downY) < 25f && e.eventTime - downT < 450
                 when {
                     stage == null -> if (tap) placeStage(e.x, e.y)
-                    mode == "draw" && !multi && strokePts.size >= 3 -> finishStroke(false)
+                    mode == "draw" && !multi -> drawUp(e.x, e.y, tap)
                     tap -> { strokePts.clear(); select(pickObj(e.x, e.y)) }
                 }
                 if (dragging) sel?.let { applyT(it) }
                 dragging = false; strokePts.takeIf { mode != "draw" }?.clear()
             }
-            MotionEvent.ACTION_CANCEL -> { dragging = false; strokePts.clear() }
+            MotionEvent.ACTION_CANCEL -> { dragging = false; if (drawTool != "poly") clearDraw() }
         }
         return true
     }
@@ -538,38 +539,231 @@ class MainActivity : AppCompatActivity() {
     private fun snapV(v: Float) = if (snap > 0f) (v / snap).roundToInt() * snap else v
 
     // =====================================================================================================
-    // DRAW: strokes on the stage (touch) or in the air (pinch)
+    // DRAW tools: FREE, LINE, RECT, CIRCLE, POLY (tap points), LATHE (spin a profile)
+    //   output: TUBE (round), BAR (square), SOLID (filled + raised), WALL (thick wall along the line)
+    //   on the FLOOR (stage) or on a WALL plane facing you; MIRROR across X; pinch in the air = 3D tube
     // =====================================================================================================
 
-    private val strokePts = ArrayList<FloatArray>()     // stage coordinates
+    private val strokePts = ArrayList<FloatArray>()     // preview, stage coordinates
     private var strokeInAir = false
+    private var drawTool = "free"; private var drawOut = "tube"; private var drawPlane = "floor"; private var mirror = false
+    private val thicks = floatArrayOf(0.0005f, 0.001f, 0.002f, 0.004f, 0.008f, 0.015f, 0.03f, 0.06f); private var thickIdx = 3
+    private val heights = floatArrayOf(0.001f, 0.002f, 0.005f, 0.01f, 0.02f, 0.05f, 0.1f, 0.3f, 1f, 2.5f); private var heightIdx = 4
+    private lateinit var drawBar: View
+    private val toolChips = HashMap<String, TextView>()
+    private lateinit var outChip: TextView; private lateinit var thickChip: TextView; private lateinit var heightChip: TextView
+    private lateinit var planeChip: TextView; private lateinit var mirrorChip: TextView
 
-    private fun addStrokeTouch(x: Float, y: Float) {
-        val frame = lastFrame ?: return
-        val p = planeHit(frame, x, y, 0f) ?: return
-        strokeInAir = false; addStrokePoint(p)
+    private class DPlane(val o: FloatArray, val u: FloatArray, val n: FloatArray, val v: FloatArray)
+    private var plane: DPlane? = null
+    private val pathUV = ArrayList<FloatArray>()        // freehand / lathe points (u, v)
+    private val polyUV = ArrayList<FloatArray>()        // POLY taps
+    private var startUV: FloatArray? = null; private var curUV: FloatArray? = null
+
+    private fun buildDrawBar(root: FrameLayout) {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(10, 8, 10, 8)
+            background = GradientDrawable().apply { setColor(Color.argb(175, 3, 14, 26)); cornerRadius = 30f; setStroke(2, Color.argb(120, 255, 120, 230)) } }
+        fun chip(t: String, a: () -> Unit) = TextView(this).apply {
+            text = t; gravity = Gravity.CENTER; textSize = 11f; setTextColor(Color.rgb(255, 190, 245)); setPadding(22, 16, 22, 16)
+            background = GradientDrawable().apply { setColor(Color.argb(60, 200, 60, 180)); cornerRadius = 22f }
+            setOnClickListener { SciFiSound.tap(t.hashCode()); a() }
+        }.also { row.addView(it, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(4, 0, 4, 0) }) }
+        for ((k, label) in listOf("free" to "✎ FREE", "line" to "／ LINE", "rect" to "▭ RECT", "circle" to "◯ CIRCLE", "poly" to "⬠ POLY", "lathe" to "⚱ LATHE"))
+            toolChips[k] = chip(label) { drawTool = k; clearDraw(); if (k == "lathe" && drawPlane == "floor") drawPlane = "wall"; refreshDraw(); toolTip() }
+        outChip = chip("") { drawOut = when (drawOut) { "tube" -> "bar"; "bar" -> "solid"; "solid" -> "wall"; else -> "tube" }; refreshDraw() }
+        thickChip = chip("") { thickIdx = (thickIdx + 1) % thicks.size; refreshDraw() }
+        heightChip = chip("") { heightIdx = (heightIdx + 1) % heights.size; refreshDraw() }
+        planeChip = chip("") { drawPlane = if (drawPlane == "floor") "wall" else "floor"; clearDraw(); refreshDraw() }
+        mirrorChip = chip("") { mirror = !mirror; refreshDraw() }
+        chip("✓ DONE") { finishPoly(false) }
+        chip("⌫ CLEAR") { clearDraw() }
+        val sc = android.widget.HorizontalScrollView(this).apply { addView(row); isHorizontalScrollBarEnabled = false; visibility = View.GONE }
+        drawBar = sc
+        root.addView(sc, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply { setMargins(12, 0, 12, 36) })
+        refreshDraw()
     }
 
+    private fun refreshDraw() {
+        if (!::outChip.isInitialized) return
+        for ((k, c) in toolChips) (c.background as GradientDrawable).setColor(if (k == drawTool) Color.argb(210, 220, 60, 190) else Color.argb(60, 200, 60, 180))
+        outChip.text = "OUT: " + mapOf("tube" to "TUBE", "bar" to "BAR", "solid" to "SOLID", "wall" to "WALL")[drawOut]
+        thickChip.text = "THICK ${fmt(thicks[thickIdx])} mm"
+        heightChip.text = "HEIGHT ${fmt(heights[heightIdx])} mm"
+        planeChip.text = "ON: ${if (drawPlane == "floor") "FLOOR" else "WALL"}"
+        mirrorChip.text = "MIRROR ${if (mirror) "ON" else "OFF"}"
+        drawBar.visibility = if (mode == "draw") View.VISIBLE else View.GONE
+    }
+
+    private fun toolTip() = toast(when (drawTool) {
+        "free" -> "FREE: draw with your finger"
+        "line" -> "LINE: drag from start to end"
+        "rect" -> "RECT: drag corner to corner"
+        "circle" -> "CIRCLE: drag from the centre out"
+        "poly" -> "POLY: tap points. Tap the first point to close, or ✓ DONE"
+        else -> "LATHE: start on the centre line and draw half of the side shape. It spins into a vase, bottle, knob..."
+    })
+
+    private fun clearDraw() { pathUV.clear(); polyUV.clear(); startUV = null; curUV = null; strokePts.clear(); plane = null }
+
+    private fun makePlane(frame: Frame): DPlane {
+        if (drawPlane == "floor") return DPlane(floatArrayOf(0f, 0f, 0f), floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 1f, 0f), floatArrayOf(0f, 0f, 1f))
+        val z = frame.camera.pose.zAxis; var nx = z[0]; var nz = z[2]; val l = sqrt(nx * nx + nz * nz).coerceAtLeast(1e-4f); nx /= l; nz /= l
+        return DPlane(floatArrayOf(0f, 0f, 0f), floatArrayOf(nz, 0f, -nx), floatArrayOf(nx, 0f, nz), floatArrayOf(0f, 1f, 0f))
+    }
+
+    private fun uvHit(frame: Frame, x: Float, y: Float, pl: DPlane): FloatArray? {
+        val r = screenRay(frame, x, y) ?: return null; val so = stageOrigin() ?: return null
+        val c = floatArrayOf(so[0] + pl.o[0], so[1] + pl.o[1], so[2] + pl.o[2])
+        val den = r[3] * pl.n[0] + r[4] * pl.n[1] + r[5] * pl.n[2]; if (abs(den) < 1e-5f) return null
+        val t = ((c[0] - r[0]) * pl.n[0] + (c[1] - r[1]) * pl.n[1] + (c[2] - r[2]) * pl.n[2]) / den; if (t <= 0f || t > 20f) return null
+        val d = floatArrayOf(r[0] + r[3] * t - c[0], r[1] + r[4] * t - c[1], r[2] + r[5] * t - c[2])
+        return floatArrayOf(d[0] * pl.u[0] + d[1] * pl.u[1] + d[2] * pl.u[2], d[0] * pl.v[0] + d[1] * pl.v[1] + d[2] * pl.v[2])
+    }
+
+    /** plane (u, height along normal, v) -> stage coordinates */
+    private fun pl3(pl: DPlane, u: Float, h: Float, v: Float) = floatArrayOf(
+        pl.o[0] + u * pl.u[0] + h * pl.n[0] + v * pl.v[0], pl.o[1] + u * pl.u[1] + h * pl.n[1] + v * pl.v[1], pl.o[2] + u * pl.u[2] + h * pl.n[2] + v * pl.v[2])
+
+    private fun snapUV(p: FloatArray) = floatArrayOf(snapV(p[0]), snapV(p[1]))
+
+    private fun shapeUV(): List<FloatArray> {
+        val a = startUV ?: return emptyList(); val b = curUV ?: return listOf(a)
+        return when (drawTool) {
+            "line" -> listOf(a, b)
+            "rect" -> listOf(a, floatArrayOf(b[0], a[1]), b, floatArrayOf(a[0], b[1]))
+            "circle" -> { val r = maxOf(snapV(hypot(b[0] - a[0], b[1] - a[1])), 0.001f)
+                (0 until 72).map { val t = 2 * Math.PI * it / 72; floatArrayOf(a[0] + r * kotlin.math.cos(t).toFloat(), a[1] + r * kotlin.math.sin(t).toFloat()) } }
+            else -> emptyList()
+        }
+    }
+
+    private fun preview(uv: List<FloatArray>, closed: Boolean) {
+        val pl = plane ?: return
+        strokePts.clear(); uv.forEach { strokePts += pl3(pl, it[0], 0.001f, it[1]) }
+        if (closed && uv.size > 2) strokePts += pl3(pl, uv[0][0], 0.001f, uv[0][1])
+    }
+
+    private fun drawDown(x: Float, y: Float) {
+        val frame = lastFrame ?: return
+        if (drawTool != "poly" || plane == null) plane = makePlane(frame)
+        val uv = uvHit(frame, x, y, plane!!) ?: return
+        when (drawTool) {
+            "free", "lathe" -> { pathUV.clear(); pathUV += uv; preview(pathUV, false) }
+            "line", "rect", "circle" -> { startUV = snapUV(uv); curUV = null }
+        }
+    }
+
+    private fun drawMove(x: Float, y: Float) {
+        val frame = lastFrame ?: return; val pl = plane ?: return
+        val uv = uvHit(frame, x, y, pl) ?: return
+        when (drawTool) {
+            "free", "lathe" -> { val l = pathUV.lastOrNull(); if (l == null || hypot(uv[0] - l[0], uv[1] - l[1]) > 0.002f) { pathUV += uv; preview(pathUV, false) } }
+            "line", "rect", "circle" -> if (startUV != null) { curUV = snapUV(uv); preview(shapeUV(), drawTool != "line") }
+        }
+    }
+
+    private fun drawUp(x: Float, y: Float, tap: Boolean) {
+        val frame = lastFrame ?: return
+        when (drawTool) {
+            "poly" -> if (tap) {
+                val pl = plane ?: makePlane(frame).also { plane = it }
+                val uv = snapUV(uvHit(frame, x, y, pl) ?: return)
+                if (polyUV.size >= 3 && hypot(uv[0] - polyUV[0][0], uv[1] - polyUV[0][1]) < maxOf(0.012f, snap * 1.5f)) { finishPoly(true); return }
+                polyUV += uv; preview(polyUV, false); SciFiSound.tap(polyUV.size)
+            }
+            "free", "lathe" -> {
+                if (tap || pathUV.size < 3) { clearDraw(); select(pickObj(x, y)); return }
+                val pts = smoothUV(resampleUV(pathUV, 0.003f))
+                val closed = drawTool == "free" && hypot(pts.first()[0] - pts.last()[0], pts.first()[1] - pts.last()[1]) < 0.025f && pts.size > 8
+                build(if (closed) pts.dropLast(1) else pts, closed)
+            }
+            else -> {
+                if (startUV == null || curUV == null || tap) { clearDraw(); if (tap) select(pickObj(x, y)); return }
+                build(shapeUV(), drawTool != "line")
+            }
+        }
+    }
+
+    private fun finishPoly(closedTap: Boolean) {
+        if (drawTool != "poly" || polyUV.size < 2) { toast("Tap at least 2 points"); return }
+        build(polyUV.toList(), closedTap || (drawOut == "solid" && polyUV.size >= 3))
+    }
+
+    /** Turn the drawn line into a 3D object. */
+    private fun build(uvIn: List<FloatArray>, closed: Boolean) {
+        val pl = plane ?: return
+        val th = thicks[thickIdx]; val ht = heights[heightIdx]
+        fun one(uv: List<FloatArray>): Mesh? {
+            if (drawTool == "lathe") {
+                val a = uv.first(); val prof = uv.map { floatArrayOf(abs(it[0] - a[0]), it[1]) }
+                val m = Shapes.lathe(prof) ?: return null
+                return mapMesh(m) { p -> pl3(pl, a[0] + p[0], p[2], p[1]) } // axis = plane's up (v)
+            }
+            return when (drawOut) {
+                "tube", "bar" -> {
+                    val lift = if (drawPlane == "floor") th / 2f else 0f
+                    val path = (if (closed) uv + listOf(uv.first()) else uv).map { pl3(pl, it[0], lift, it[1]) }
+                    Shapes.tube(path, th / 2f, if (drawOut == "bar") 4 else 16)
+                }
+                "solid" -> {
+                    if (uv.size < 3) return null
+                    val m = Shapes.prism(uv, ht) ?: return null
+                    mapMesh(m) { p -> pl3(pl, p[0], p[1], p[2]) }
+                }
+                else -> { // wall: a thick wall following the line
+                    val path = resampleUV(if (closed) uv + listOf(uv.first()) else uv, maxOf(th * 2f, 0.005f)).let { if (drawTool == "free") it else (if (closed) uv + listOf(uv.first()) else uv) }
+                    val parts = ArrayList<Mesh>()
+                    for (i in 0 until path.size - 1) {
+                        val a = path[i]; val b = path[i + 1]; val dx = b[0] - a[0]; val dy = b[1] - a[1]; val l = hypot(dx, dy); if (l < 1e-5f) continue
+                        val ux = dx / l; val uy = dy / l; val nx = -uy * th / 2f; val ny = ux * th / 2f; val e = th / 2f
+                        val a2 = floatArrayOf(a[0] - ux * e, a[1] - uy * e); val b2 = floatArrayOf(b[0] + ux * e, b[1] + uy * e)
+                        Shapes.prism(listOf(floatArrayOf(a2[0] + nx, a2[1] + ny), floatArrayOf(b2[0] + nx, b2[1] + ny), floatArrayOf(b2[0] - nx, b2[1] - ny), floatArrayOf(a2[0] - nx, a2[1] - ny)), ht)?.let { parts += it }
+                    }
+                    if (parts.isEmpty()) null else mapMesh(Shapes.merge(parts)) { p -> pl3(pl, p[0], p[1], p[2]) }
+                }
+            }
+        }
+        val meshes = listOfNotNull(one(uvIn), if (mirror) one(uvIn.map { floatArrayOf(-it[0], it[1]) }) else null)
+        clearDraw()
+        if (meshes.isEmpty() || meshes.all { it.triangles == 0 }) { toast("Could not make a shape from that"); return }
+        val (m, c) = Shapes.merge(meshes).centred()
+        val name = when { drawTool == "lathe" -> "Lathe"; else -> mapOf("tube" to "Tube", "bar" to "Bar", "solid" to "Solid", "wall" to "Wall")[drawOut] ?: "Shape" }
+        addObj(name, m, floatArrayOf(1f, 1f, 1f), c)
+    }
+
+    /** Map mesh points through f (positions) and the same linear map for normals. */
+    private fun mapMesh(m: Mesh, f: (FloatArray) -> FloatArray): Mesh {
+        val p = FloatArray(m.pos.size); val n = FloatArray(m.nor.size)
+        val o = f(floatArrayOf(0f, 0f, 0f))
+        for (i in 0 until m.pos.size / 3) {
+            f(floatArrayOf(m.pos[i * 3], m.pos[i * 3 + 1], m.pos[i * 3 + 2])).copyInto(p, i * 3)
+            val q = f(floatArrayOf(m.nor[i * 3], m.nor[i * 3 + 1], m.nor[i * 3 + 2]))
+            n[i * 3] = q[0] - o[0]; n[i * 3 + 1] = q[1] - o[1]; n[i * 3 + 2] = q[2] - o[2]
+        }
+        return Mesh(p, n)
+    }
+
+    private fun resampleUV(p: List<FloatArray>, step: Float) = resample(p.map { floatArrayOf(it[0], 0f, it[1]) }, step).map { floatArrayOf(it[0], it[2]) }
+    private fun smoothUV(p: List<FloatArray>) = smooth(p.map { floatArrayOf(it[0], 0f, it[1]) }).map { floatArrayOf(it[0], it[2]) }
+
+    // ---- 3D tube in the air (pinch)
     private fun addStrokePoint(p: FloatArray) {
         val last = strokePts.lastOrNull()
         if (last == null || dist(last, p) > 0.003f) strokePts += p
     }
 
-    private fun finishStroke(air: Boolean) {
-        val pts = smooth(resample(strokePts.toList(), 0.004f))
-        strokePts.clear()
+    private fun finishAir() {
+        val pts = smooth(resample(strokePts.toList(), 0.004f)); strokePts.clear()
         if (pts.size < 3) return
-        val closed = !air && dist(pts.first(), pts.last()) < 0.03f && pathLen(pts) > 0.08f
-        val mesh = if (closed) Shapes.prism(resample(pts, maxOf(0.003f, pathLen(pts) / 150f)).dropLast(1).map { floatArrayOf(it[0], it[2]) }, 0.02f)
-                   else Shapes.tube(if (air) pts else pts.map { floatArrayOf(it[0], it[1] + 0.004f, it[2]) }, 0.004f)
-        if (mesh == null || mesh.triangles == 0) { toast("Could not make a shape from that line"); return }
-        val (m, c) = mesh.centred()
-        addObj(if (closed) "Solid" else "Tube", m, floatArrayOf(1f, 1f, 1f), c)
-        toast(if (closed) "Solid made. Use SIZE mm to set its height" else "Tube made")
+        val th = thicks[thickIdx]
+        val parts = listOfNotNull(Shapes.tube(pts, th / 2f, if (drawOut == "bar") 4 else 16),
+            if (mirror) Shapes.tube(pts.map { floatArrayOf(-it[0], it[1], it[2]) }, th / 2f, if (drawOut == "bar") 4 else 16) else null)
+        if (parts.isEmpty()) return
+        val (m, c) = Shapes.merge(parts).centred()
+        addObj("Air tube", m, floatArrayOf(1f, 1f, 1f), c)
     }
 
     private fun dist(a: FloatArray, b: FloatArray) = sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]))
-    private fun pathLen(p: List<FloatArray>) = (1 until p.size).sumOf { dist(p[it - 1], p[it]).toDouble() }.toFloat()
 
     private fun resample(p: List<FloatArray>, step: Float): List<FloatArray> {
         if (p.size < 2) return p
@@ -630,7 +824,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun endPinch() { pinched = false; overlay.pinching = false; if (mode == "draw" && strokeInAir && strokePts.size >= 3) finishStroke(true) else if (mode == "draw") strokePts.clear() }
+    private fun endPinch() { pinched = false; overlay.pinching = false; if (mode == "draw" && strokeInAir && strokePts.size >= 3) finishAir() else if (mode == "draw" && strokeInAir) strokePts.clear() }
 
     private fun camDist(frame: Frame, o: FloatArray, local: FloatArray): Float {
         val c = frame.camera.pose

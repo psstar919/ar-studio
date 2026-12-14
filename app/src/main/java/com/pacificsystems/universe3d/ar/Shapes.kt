@@ -192,6 +192,40 @@ object Shapes {
         return b.mesh()
     }
 
+    /** Spin a side profile (r = distance from the axis, y = height) around the Y axis: vases, bottles, rings, knobs. */
+    fun lathe(profile: List<FloatArray>, seg: Int = 64): Mesh? {
+        if (profile.size < 2) return null
+        val m = profile.size
+        // smooth 2D normals of the profile, turned to face away from the axis
+        val n2 = Array(m) { i ->
+            val a = profile[maxOf(0, i - 1)]; val c = profile[minOf(m - 1, i + 1)]
+            val dr = c[0] - a[0]; val dy = c[1] - a[1]; val l = sqrt(dr * dr + dy * dy).coerceAtLeast(1e-9f)
+            floatArrayOf(dy / l, -dr / l)
+        }
+        if (n2.sumOf { it[0].toDouble() } < 0) for (v in n2) { v[0] = -v[0]; v[1] = -v[1] }
+        val b = Builder()
+        for (j in 0 until seg) {
+            val a0 = 2 * PI * j / seg; val a1 = 2 * PI * (j + 1) / seg
+            val c0 = cos(a0).toFloat(); val s0 = sin(a0).toFloat(); val c1 = cos(a1).toFloat(); val s1 = sin(a1).toFloat()
+            for (i in 0 until m - 1) {
+                val p = profile[i]; val q = profile[i + 1]; val np = n2[i]; val nq = n2[i + 1]
+                val A = floatArrayOf(p[0] * c0, p[1], p[0] * s0); val B = floatArrayOf(q[0] * c0, q[1], q[0] * s0)
+                val C = floatArrayOf(q[0] * c1, q[1], q[0] * s1); val D = floatArrayOf(p[0] * c1, p[1], p[0] * s1)
+                val nA = floatArrayOf(np[0] * c0, np[1], np[0] * s0); val nB = floatArrayOf(nq[0] * c0, nq[1], nq[0] * s0)
+                val nC = floatArrayOf(nq[0] * c1, nq[1], nq[0] * s1); val nD = floatArrayOf(np[0] * c1, np[1], np[0] * s1)
+                b.v(A, nA); b.v(B, nB); b.v(C, nC); b.v(A, nA); b.v(C, nC); b.v(D, nD)
+            }
+        }
+        return b.mesh()
+    }
+
+    /** Join several meshes into one. */
+    fun merge(list: List<Mesh>): Mesh {
+        val p = FloatArray(list.sumOf { it.pos.size }); val n = FloatArray(p.size); var o = 0
+        for (m in list) { m.pos.copyInto(p, o); m.nor.copyInto(n, o); o += m.pos.size }
+        return Mesh(p, n)
+    }
+
     /** Triangulate a counter-clockwise simple polygon. */
     private fun earClip(p: List<FloatArray>): List<IntArray>? {
         val idx = p.indices.toMutableList(); val out = ArrayList<IntArray>()
