@@ -571,9 +571,9 @@ class MainActivity : AppCompatActivity() {
             for (b in balls) b.node.worldPosition = Position(b.p[0], b.p[1], b.p[2])
         }
         if (gameMode == "race") car?.let { c ->
-            val target = joystick.y * (if (joystick.boost) 2.4f else 1.2f)
+            val target = joystick.throttle * (if (joystick.boost) 2.4f else 1.2f)
             carSpeed += (target - carSpeed) * 0.08f
-            carYaw -= joystick.x * carSpeed * 110f * dt
+            carYaw -= joystick.steer * carSpeed * 110f * dt
             val a = Math.toRadians(carYaw.toDouble())
             carPos[0] += (-kotlin.math.sin(a) * carSpeed * dt).toFloat(); carPos[2] += (-kotlin.math.cos(a) * carSpeed * dt).toFloat()
             carPos[1] += (floorY() - carPos[1]) * 0.1f
