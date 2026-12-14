@@ -11,8 +11,8 @@ android {
         applicationId = "com.pacificsystems.universe3d.ar"
         minSdk = 26
         targetSdk = 34
-        versionCode = 32
-        versionName = "2.2.0"
+        versionCode = 40
+        versionName = "3.0.0"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
@@ -42,7 +42,4 @@ dependencies {
     implementation("io.github.sceneview:arsceneview:2.2.1")
     // Hand tracking: MediaPipe Hand Landmarker (21 points)
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
-    // Real apps inside: Shizuku (free, open source)
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
 }

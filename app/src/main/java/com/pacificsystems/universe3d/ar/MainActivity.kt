@@ -1,43 +1,37 @@
 package com.pacificsystems.universe3d.ar
 
 import android.Manifest
-import android.content.Intent
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.Shader
-import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
-import android.view.Surface
-import android.view.TextureView
-import rikka.shizuku.Shizuku
+import android.content.ContentValues
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.PointF
-import android.media.MediaPlayer
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.opengl.Matrix
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.text.InputType
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import com.google.ar.core.Anchor
 import com.google.ar.core.Config
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.DepthPoint
@@ -47,76 +41,93 @@ import com.google.ar.core.Plane
 import com.google.ar.core.Point
 import com.google.ar.core.Pose
 import com.google.ar.core.TrackingState
+import dev.romainguy.kotlin.math.Quaternion
 import io.github.sceneview.ar.ARSceneView
 import io.github.sceneview.ar.node.AnchorNode
-import io.github.sceneview.math.Direction
 import io.github.sceneview.math.Position
 import io.github.sceneview.math.Scale
-import io.github.sceneview.math.Size
-import io.github.sceneview.node.ImageNode
 import io.github.sceneview.node.ModelNode
 import io.github.sceneview.node.Node
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * 3D Universe v2 — Step 1
- *  Intro -> camera world -> show palm(s): calibrate + link -> circular palm menu.
- *  3D VIEWER: open any 3D model (GLB, GLTF, STL, OBJ), video or photo from your files and place it anywhere.
- *  VISION: scan the room around you in 3D (depth + point cloud).
- *  Placed things are locked to the real world. Move / rotate 360 / scale with hand or touch. Lock to keep them fixed.
+ * 3D Universe Studio — Stage 1: CREATE
+ *  Design anything in 3D, in AR, with one hand.
+ *  - Set a design stage on a floor / table (or in the air).
+ *  - ADD shapes, DRAW tubes or outlines (closed outline = solid), MOVE / TURN / SCALE with one thumb or a pinch.
+ *  - AXIS lock (X, Y, Z), SNAP (1 mm .. 5 cm, 15°), exact sizes in mm, materials, copy, undo / redo.
+ *  - SAVE as STL (mm, for 3D print / CNC) or GLB (AR, Blender). OPEN STL / OBJ to keep editing.
  */
 class MainActivity : AppCompatActivity() {
 
+    // ---------------------------------------------------------------- scene
     private lateinit var sceneView: ARSceneView
-    private lateinit var palmLink: PalmLinkView
-    private lateinit var vision: VisionView
+    private lateinit var overlay: StudioOverlay
     private lateinit var hint: TextView
-    private lateinit var toolbar: LinearLayout
-    private lateinit var lockBtn: TextView
-    private lateinit var mediaHost: FrameLayout
+    private val modeBtns = HashMap<String, TextView>()
+    private lateinit var axisBtn: TextView
+    private lateinit var snapBtn: TextView
     private var hands: HandTracker? = null
     private val main = Handler(Looper.getMainLooper())
-
-    private class Item(val anchorNode: AnchorNode, val node: Node, val kind: String, val wM: Float = 0f, val hM: Float = 0f,
-                       val player: MediaPlayer? = null, val shot: Bitmap? = null, val tv: android.view.TextureView? = null) {
-        var locked = false
-    }
-    private val items = mutableListOf<Item>()
-    private var selected: Item? = null
     private var lastFrame: Frame? = null
-    private var pendingFile: Pair<String, Uri>? = null      // picked, waiting for you to choose where
-    private var visionOn = false
-    private var depthOn = true
-    private lateinit var synth: SynthBank
-    private lateinit var music: MusicView
-    private lateinit var keyboard: HoloKeyboardView
-    private lateinit var joystick: JoystickView
-    private var pendingHolo: String? = null
-    private var noteText = ""
-    private var timerRunning = false; private var timerStart = 0L; private var timerAccum = 0L
 
-    // ---- real apps inside (through Shizuku)
-    private class AppWin(val entry: AppBridge.AppEntry, val tv: TextureView, val frame: Bitmap, val canvas: Canvas) {
-        var vd: VirtualDisplay? = null; var displayId = -1; var typed = ""
+    private var stageAnchor: AnchorNode? = null
+    private var stage: Node? = null
+
+    // ---------------------------------------------------------------- design data
+    private class Obj(val id: Int, var name: String, var mesh: Mesh, var mat: Int, val pos: FloatArray, var rot: FloatArray, val scl: FloatArray) {
+        var node: ModelNode? = null; var builtMesh: Mesh? = null; var builtMat = -1
     }
-    private val appWins = LinkedHashMap<Item, AppWin>()
-    private var pendingApp: AppBridge.AppEntry? = null
-    private var focusedApp: Item? = null
-    private var appTouch: Item? = null; private var appDownUV = floatArrayOf(0f, 0f)
-    private var appBar = false; private var barU = 0f
-    private val APP_W = 600; private val APP_H = 1200; private val APP_BAR = 84; private val APP_DPI = 260
-    private val shizukuListener = Shizuku.OnRequestPermissionResultListener { _, r ->
-        main.post { if (r == PackageManager.PERMISSION_GRANTED) chooseApp() else toast("Shizuku permission is needed for APPS") }
-    }
+    private class Snap(val id: Int, val name: String, val mesh: Mesh, val mat: Int, val pos: FloatArray, val rot: FloatArray, val scl: FloatArray)
+    private class State(val objs: List<Snap>, val sel: Int)
+
+    private val objs = mutableListOf<Obj>()
+    private var sel: Obj? = null
+    private var nextId = 1
+    private val undo = ArrayDeque<State>(); private val redo = ArrayDeque<State>()
+
+    private class Mat(val name: String, val rgb: FloatArray, val metal: Float, val rough: Float, val emissive: Boolean = false)
+    private val mats = listOf(
+        Mat("Clay grey", floatArrayOf(0.78f, 0.79f, 0.82f), 0f, 0.55f),
+        Mat("Studio white", floatArrayOf(0.95f, 0.95f, 0.96f), 0f, 0.4f),
+        Mat("Gold", floatArrayOf(1f, 0.77f, 0.34f), 1f, 0.22f),
+        Mat("Rose gold", floatArrayOf(0.96f, 0.64f, 0.54f), 1f, 0.25f),
+        Mat("Silver", floatArrayOf(0.97f, 0.96f, 0.92f), 1f, 0.18f),
+        Mat("Chrome", floatArrayOf(0.8f, 0.81f, 0.84f), 1f, 0.04f),
+        Mat("Copper", floatArrayOf(0.95f, 0.55f, 0.38f), 1f, 0.3f),
+        Mat("Black metal", floatArrayOf(0.07f, 0.07f, 0.08f), 1f, 0.35f),
+        Mat("Red", floatArrayOf(0.86f, 0.08f, 0.1f), 0f, 0.35f),
+        Mat("Orange", floatArrayOf(1f, 0.45f, 0.05f), 0f, 0.35f),
+        Mat("Yellow", floatArrayOf(1f, 0.82f, 0.1f), 0f, 0.35f),
+        Mat("Green", floatArrayOf(0.1f, 0.7f, 0.3f), 0f, 0.35f),
+        Mat("Blue", floatArrayOf(0.1f, 0.3f, 0.95f), 0f, 0.35f),
+        Mat("Purple", floatArrayOf(0.5f, 0.2f, 0.9f), 0f, 0.35f),
+        Mat("Matte black", floatArrayOf(0.05f, 0.05f, 0.05f), 0f, 0.8f),
+        Mat("Wood", floatArrayOf(0.55f, 0.34f, 0.17f), 0f, 0.8f),
+        Mat("Concrete", floatArrayOf(0.55f, 0.55f, 0.53f), 0f, 0.95f),
+        Mat("Diamond", floatArrayOf(0.85f, 0.95f, 1f), 0.3f, 0.02f),
+        Mat("Neon cyan", floatArrayOf(0.2f, 0.95f, 1f), 0f, 0.3f, true),
+        Mat("Neon pink", floatArrayOf(1f, 0.25f, 0.8f), 0f, 0.3f, true),
+    )
+
+    // ---------------------------------------------------------------- tools
+    private var mode = "move"                 // move | turn | scale | draw
+    private var axis = -1                     // -1 free, 0 X, 1 Y, 2 Z
+    private val snaps = floatArrayOf(0f, 0.001f, 0.005f, 0.01f, 0.05f)
+    private val snapNames = arrayOf("OFF", "1 mm", "5 mm", "1 cm", "5 cm")
+    private var snapIdx = 3
+    private val snap get() = snaps[snapIdx]
 
     private val camPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) setup() else { toast("Camera permission is needed"); finish() }
     }
-    private val pickFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { onFilePicked(it) } }
+    private val openFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { importFile(it) } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -128,62 +139,59 @@ class MainActivity : AppCompatActivity() {
     private fun setup() {
         try { setupInner() } catch (e: Throwable) {
             Log.e(TAG, "setup failed", e)
-            setContentView(android.widget.ScrollView(this).apply { addView(TextView(this@MainActivity).apply {
-                setTextColor(Color.WHITE); setPadding(40, 120, 40, 40); text = "3D Universe could not start. Send this to Claude:\n\n" + Log.getStackTraceString(e).take(2500) }) })
+            setContentView(ScrollView(this).apply { addView(TextView(this@MainActivity).apply {
+                setTextColor(Color.WHITE); setPadding(40, 120, 40, 40); text = "3D Universe Studio could not start. Send this to Claude:\n\n" + Log.getStackTraceString(e).take(2500) }) })
         }
     }
 
     // =====================================================================================================
-    // UI
+    // UI: camera + overlay + one-thumb tool rail on the right
     // =====================================================================================================
 
     private fun setupInner() {
         val root = FrameLayout(this)
-        mediaHost = FrameLayout(this)                       // hidden players for videos (behind the AR view)
-        root.addView(mediaHost, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         sceneView = ARSceneView(this)
         root.addView(sceneView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-
-        vision = VisionView(this).apply { visibility = View.GONE }
-        root.addView(vision, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-
+        overlay = StudioOverlay(this)
+        root.addView(overlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         val touchLayer = View(this).apply { setOnTouchListener { _, e -> try { onTouch(e) } catch (ex: Exception) { Log.e(TAG, "touch", ex); true } } }
         root.addView(touchLayer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
-        synth = SynthBank(this)
-        music = MusicView(this, synth) { music.visibility = View.GONE }.apply { visibility = View.GONE }
-        root.addView(music, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        joystick = JoystickView(this).apply { visibility = View.GONE }
-        root.addView(joystick, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        keyboard = HoloKeyboardView(this) { k -> onKey(k) }
-        root.addView(keyboard, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-
-        try { Shizuku.addRequestPermissionResultListener(shizukuListener) } catch (_: Throwable) {}
-        AppBridge.onError = { msg -> main.post { toast(msg) } }
-
-        palmLink = PalmLinkView(this) { b -> onMenuButton(b) }
-        root.addView(palmLink, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-
         hint = TextView(this).apply {
-            setTextColor(Color.rgb(130, 235, 255)); textSize = 15f; gravity = Gravity.CENTER
-            setShadowLayer(8f, 0f, 0f, Color.BLACK); setPadding(30, 80, 30, 20)
+            setTextColor(Color.rgb(140, 238, 255)); textSize = 14f; gravity = Gravity.CENTER
+            setShadowLayer(8f, 0f, 0f, Color.BLACK); setPadding(30, 70, 30, 16); typeface = Typeface.DEFAULT_BOLD
         }
         root.addView(hint, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
 
-        toolbar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.argb(160, 2, 16, 26)); setPadding(10, 6, 10, 6)
-            visibility = View.GONE
-        }
-        fun btn(t: String, repeat: Boolean = true, a: () -> Unit) = TextView(this).apply {
-            text = t; textSize = 22f; setTextColor(Color.rgb(130, 235, 255)); setPadding(26, 14, 26, 14)
-            if (repeat) setOnTouchListener(Repeat(a)) else setOnClickListener { a() }
-        }.also { toolbar.addView(it) }
-        btn("⟲") { rotate(0f, 10f) }; btn("⟳") { rotate(0f, -10f) }
-        btn("⤒") { rotate(-10f, 0f) }; btn("⤓") { rotate(10f, 0f) }
-        btn("－") { scale(0.94f) }; btn("＋") { scale(1.06f) }
-        lockBtn = btn("🔓", repeat = false) { toggleLock() }
-        btn("🗑", repeat = false) { removeSelected() }
-        root.addView(toolbar, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { setMargins(0, 0, 0, 40) })
+        val rail = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(8, 8, 8, 8)
+            background = GradientDrawable().apply { setColor(Color.argb(170, 3, 14, 26)); cornerRadius = 36f; setStroke(2, Color.argb(120, 90, 230, 255)) } }
+        val scroll = ScrollView(this).apply { addView(rail); isVerticalScrollBarEnabled = false }
+        root.addView(scroll, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply { setMargins(0, 160, 14, 40) })
+
+        fun btn(icon: String, label: String, repeat: Boolean = false, a: () -> Unit) = TextView(this).apply {
+            text = "$icon\n$label"; gravity = Gravity.CENTER; textSize = 10f; setTextColor(Color.rgb(150, 240, 255))
+            setPadding(14, 12, 14, 12); minWidth = 150
+            background = GradientDrawable().apply { setColor(Color.argb(60, 40, 140, 200)); cornerRadius = 26f }
+            if (repeat) setOnTouchListener(Repeat(a)) else setOnClickListener { SciFiSound.tap(label.hashCode()); a() }
+        }.also { rail.addView(it, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 5, 0, 5) }) }
+
+        btn("＋", "ADD") { addMenu() }
+        modeBtns["draw"] = btn("✎", "DRAW") { setMode("draw") }
+        modeBtns["move"] = btn("✥", "MOVE") { setMode("move") }
+        modeBtns["turn"] = btn("⟳", "TURN") { setMode("turn") }
+        modeBtns["scale"] = btn("⤢", "SCALE") { setMode("scale") }
+        axisBtn = btn("⊹", "AXIS FREE") { axis = if (axis == 2) -1 else axis + 1; refreshButtons() }
+        snapBtn = btn("#", "SNAP 1 cm") { snapIdx = (snapIdx + 1) % snaps.size; refreshButtons() }
+        btn("▭", "SIZE mm") { sizeDialog() }
+        btn("●", "COLOR") { colorMenu() }
+        btn("⧉", "COPY") { duplicate() }
+        btn("↶", "UNDO") { doUndo() }
+        btn("↷", "REDO") { doRedo() }
+        btn("✕", "DELETE") { deleteSel() }
+        btn("⇪", "SAVE") { exportMenu() }
+        btn("📂", "OPEN") { openFile.launch(arrayOf("*/*")) }
+        btn("⌖", "STAGE") { resetStage() }
+        refreshButtons()
 
         val intro = IntroView(this) { }
         root.addView(intro, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -192,12 +200,20 @@ class MainActivity : AppCompatActivity() {
 
         configureAr()
         hands = HandTracker(this) { pts, g -> runOnUiThread { try { onHand(pts, g) } catch (e: Exception) { Log.e(TAG, "hand", e) } } }
-        startRefresh()
+    }
+
+    private fun setMode(m: String) { mode = m; refreshButtons(); if (m == "draw") toast("DRAW: drag a line on the stage. End where you started = solid shape. Or pinch in the air to draw in 3D") }
+
+    private fun refreshButtons() {
+        for ((k, b) in modeBtns) (b.background as GradientDrawable).setColor(if (k == mode) Color.argb(200, 30, 170, 230) else Color.argb(60, 40, 140, 200))
+        axisBtn.text = "⊹\nAXIS ${if (axis == -1) "FREE" else arrayOf("X", "Y", "Z")[axis]}"
+        snapBtn.text = "#\nSNAP ${snapNames[snapIdx]}"
+        overlay.activeAxis = axis
     }
 
     private fun configureAr() = with(sceneView) {
         planeRenderer.isEnabled = true
-        planeRenderer.isVisible = false
+        planeRenderer.isVisible = true
         configureSession { session, config ->
             config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
             config.lightEstimationMode = Config.LightEstimationMode.ENVIRONMENTAL_HDR
@@ -209,23 +225,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =====================================================================================================
-    // Per frame
+    // Per frame: hint, hand tracking, overlay
     // =====================================================================================================
 
-    private var frameNo = 0
     private fun onFrame(frame: Frame) {
-        lastFrame = frame; frameNo++
-        sceneView.cameraStream?.let { if (it.isDepthOcclusionEnabled != depthOn) it.isDepthOcclusionEnabled = depthOn }
+        lastFrame = frame
         val tracking = frame.camera.trackingState == TrackingState.TRACKING
         hint.text = when {
-            !tracking -> "Move the phone slowly to scan the room"
-            pendingFile != null || pendingHolo != null || pendingApp != null -> "Tap where to put it  •  on a surface, or empty space = in the air"
-            gameMode == "gravity" -> "GRAVITY: tap to throw orbs"
-            gameMode == "blocks" -> "BUILDER: tap a surface to build, tap a block to stack on it"
-            gameMode == "race" -> "RACER: drive with the stick, hold BOOST"
-            gameMode == "ttt" -> if (board == null) "LOGIC: tap a table to place the board" else "LOGIC: tap a square. You are X"
-            !palmLink.linked -> ""
-            else -> ""
+            !tracking -> "Move your phone slowly to see the room"
+            stage == null -> "Point at a floor or table, then TAP to set your design stage"
+            mode == "draw" -> "DRAW • drag on the stage  •  close the outline = solid  •  pinch in air = 3D tube"
+            sel == null -> "${objs.size} objects • tap ＋ ADD, or tap an object to select"
+            else -> "${mode.uppercase()} ${sel!!.name} • drag anywhere with one thumb • 2 fingers = size + turn"
         }
         hands?.let { h ->
             if (h.isReady) {
@@ -235,664 +246,246 @@ class MainActivity : AppCompatActivity() {
                 try { h.submit(frame.acquireCameraImage()) } catch (_: Exception) {}
             }
         }
-        if (visionOn && tracking && frameNo % 3 == 0) scanDepth(frame)
+        updateOverlay(frame)
     }
 
-    // =====================================================================================================
-    // Palm menu buttons
-    // =====================================================================================================
+    private fun stageOrigin(): FloatArray? = stageAnchor?.worldPosition?.let { floatArrayOf(it.x, it.y, it.z) }
 
-    private fun onMenuButton(b: String) {
-        when (b) {
-            "3D VIEWER" -> pickFile.launch(arrayOf("*/*"))
-            "VISION" -> toggleVision()
-            "MUSIC" -> music.visibility = if (music.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-            "GAMES" -> chooseGame()
-            "HOLO" -> chooseHolo()
-            "KEYBOARD" -> { if (keyboard.isOpen) keyboard.close() else { keyboard.open(); if (keyboard.preview.isEmpty()) keyboard.preview = noteText } }
-            "SETTINGS" -> settings()
-            "APPS" -> openApps()
-            "CLOSE" -> {}
+    private fun updateOverlay(frame: Frame) {
+        val o = stageOrigin()
+        if (o == null) { overlay.grid = null; overlay.axisX = null; overlay.axisZ = null; overlay.box = null; overlay.gizmoC = null; overlay.label = null; overlay.invalidate(); return }
+        val vp = vpMatrix(frame)
+        fun pr(x: Float, y: Float, z: Float) = project(vp, o[0] + x, o[1] + y, o[2] + z)
+        // grid on the stage
+        val g = if (snap in 0.0001f..0.0051f) 0.01f else 0.05f; val n = 12; val lines = ArrayList<Float>()
+        for (i in -n..n) {
+            val a = pr(i * g, 0f, -n * g); val b = pr(i * g, 0f, n * g); if (a != null && b != null && i != 0) { lines += a.x; lines += a.y; lines += b.x; lines += b.y }
+            val c = pr(-n * g, 0f, i * g); val d = pr(n * g, 0f, i * g); if (c != null && d != null && i != 0) { lines += c.x; lines += c.y; lines += d.x; lines += d.y }
         }
+        overlay.grid = lines.toFloatArray()
+        overlay.axisX = pairLine(pr(-n * g, 0f, 0f), pr(n * g, 0f, 0f)); overlay.axisZ = pairLine(pr(0f, 0f, -n * g), pr(0f, 0f, n * g))
+        // selection
+        val s = sel
+        if (s == null) { overlay.box = null; overlay.gizmoC = null; overlay.label = null }
+        else {
+            val mn = s.mesh.min; val mx = s.mesh.max
+            val corners = Array(8) { i -> val l = floatArrayOf(if (i and 1 == 0) mn[0] else mx[0], if (i and 2 == 0) mn[1] else mx[1], if (i and 4 == 0) mn[2] else mx[2])
+                val w = toStage(s, l); pr(w[0], w[1], w[2]) }
+            val edges = intArrayOf(0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5, 7, 0, 4, 1, 5, 2, 6, 3, 7)
+            val bl = ArrayList<Float>()
+            for (e in 0 until edges.size / 2) { val a = corners[edges[e * 2]]; val b = corners[edges[e * 2 + 1]]; if (a != null && b != null) { bl += a.x; bl += a.y; bl += b.x; bl += b.y } }
+            overlay.box = bl.toFloatArray()
+            val c = s.pos; val len = maxOf(0.04f, 0.6f * maxOf(dim(s, 0), dim(s, 1), dim(s, 2)))
+            overlay.gizmoC = pr(c[0], c[1], c[2])
+            overlay.gizmoEnds = arrayOf(pr(c[0] + len, c[1], c[2]), pr(c[0], c[1] + len, c[2]), pr(c[0], c[1], c[2] + len))
+            overlay.label = "${fmt(dim(s, 0))} × ${fmt(dim(s, 1))} × ${fmt(dim(s, 2))} mm"
+            val top = pr(c[0], c[1] + dim(s, 1) / 2f + 0.01f, c[2])
+            overlay.labelAt = top?.let { PointF(it.x, it.y - 30f) }
+        }
+        overlay.stroke = strokePts.takeIf { it.size > 1 }?.mapNotNull { p -> pr(p[0], p[1], p[2]) }
+        overlay.invalidate()
     }
+
+    private fun pairLine(a: PointF?, b: PointF?) = if (a != null && b != null) floatArrayOf(a.x, a.y, b.x, b.y) else null
+    private fun fmt(m: Float): String { val mm = m * 1000f; return if (mm >= 100) mm.roundToInt().toString() else String.format(java.util.Locale.US, "%.1f", mm) }
+    private fun dim(o: Obj, k: Int) = o.mesh.size(k) * o.scl[k]
 
     // =====================================================================================================
-    // VISION: 3D scan of the surroundings
+    // Stage
     // =====================================================================================================
 
-    private fun toggleVision() {
-        visionOn = !visionOn
-        vision.visibility = if (visionOn) View.VISIBLE else View.GONE
-        if (!visionOn) vision.clear()
-        toast(if (visionOn) "Vision scan ON: move the phone around the room" else "Vision scan OFF")
-    }
-
-    private var depthBmp: Bitmap? = null; private var depthPx = IntArray(0)
-    private fun scanDepth(frame: Frame) {
-        val img = try { frame.acquireDepthImage16Bits() } catch (e: Exception) { return }
-        try {
-            val w = img.width; val h = img.height
-            val plane = img.planes[0]; val buf = plane.buffer.order(ByteOrder.LITTLE_ENDIAN); val rs = plane.rowStride
-            if (depthPx.size != w * h) { depthPx = IntArray(w * h); depthBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }
-            val intr = frame.camera.textureIntrinsics
-            val fl = intr.focalLength; val pp = intr.principalPoint; val dims = intr.imageDimensions
-            val sx = w.toFloat() / dims[0]; val sy = h.toFloat() / dims[1]
-            val fx = fl[0] * sx; val fy = fl[1] * sy; val cx = pp[0] * sx; val cy = pp[1] * sy
-            val pose = frame.camera.pose
-            val p = FloatArray(3); val out = FloatArray(3)
-            for (v in 0 until h) for (u in 0 until w) {
-                val mm = buf.getShort(v * rs + u * 2).toInt() and 0xFFFF
-                val d = mm / 1000f
-                val col = heat(d)
-                depthPx[v * w + u] = if (mm == 0) 0 else col
-                // add every 6th pixel to the 3D cloud
-                if (mm in 200..6000 && u % 6 == 0 && v % 6 == 0) {
-                    p[0] = (u - cx) / fx * d; p[1] = -(v - cy) / fy * d; p[2] = -d
-                    pose.transformPoint(p, 0, out, 0)
-                    vision.addPoint(out[0], out[1], out[2], col)
-                }
-            }
-            depthBmp!!.setPixels(depthPx, 0, w, 0, 0, w, h)
-            val o = FloatArray(6)
-            frame.transformCoordinates2d(Coordinates2d.TEXTURE_NORMALIZED, floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f), Coordinates2d.VIEW, o)
-            vision.depthMatrix.setPolyToPoly(floatArrayOf(0f, 0f, w.toFloat(), 0f, 0f, h.toFloat()), 0, o, 0, 3)
-            vision.depthBitmap = depthBmp
-            val view = FloatArray(16); val proj = FloatArray(16)
-            frame.camera.getViewMatrix(view, 0); frame.camera.getProjectionMatrix(proj, 0, 0.05f, 50f)
-            Matrix.multiplyMM(vision.vp, 0, proj, 0, view, 0); vision.hasVp = true
-        } finally { img.close() }
-    }
-
-    /** near = red/orange, mid = green/cyan, far = blue/violet */
-    private fun heat(d: Float): Int {
-        val t = ((d - 0.3f) / 4f).coerceIn(0f, 1f)
-        val r = (255 * (1 - t) * (1 - t)).toInt(); val g = (255 * 4 * t * (1 - t)).toInt(); val b = (255 * sqrt(t)).toInt()
-        return Color.argb(200, r, g.coerceAtMost(255), b)
-    }
-
-    // =====================================================================================================
-    // 3D VIEWER: open any file and place it
-    // =====================================================================================================
-
-    private fun onFilePicked(uri: Uri) {
-        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst()) c.getString(0) else null } ?: uri.lastPathSegment ?: "file"
-        pendingFile = name to uri
-        sceneView.planeRenderer.isVisible = true
-        toast("$name ready: tap where you want it")
-    }
-
-    private fun placePending(x: Float, y: Float) {
-        val (name, uri) = pendingFile ?: return
+    private fun placeStage(x: Float, y: Float) {
         val frame = lastFrame ?: return; val session = sceneView.session ?: return
         val hit = surfaceHit(frame, x, y)
-        val pose = hit?.let { h ->
-            val n = h.hitPose.yAxis
-            if (abs(n[1]) < 0.5f) uprightPose(h.hitPose.translation, n)                                   // wall: stand flat on it
-            else Pose.makeTranslation(h.hitPose.tx(), h.hitPose.ty(), h.hitPose.tz())                     // floor / table
-        } ?: run {                                                                                         // empty space: 1 m in front, in the air
-            val ray = screenRay(frame, x, y) ?: return
-            val pos = floatArrayOf(ray[0] + ray[3], ray[1] + ray[4], ray[2] + ray[5])
-            uprightPose(pos, floatArrayOf(-ray[3], 0f, -ray[5]))
-        }
-        val anchor = try { session.createAnchor(pose) } catch (e: Exception) { toast("Could not place here"); return }
-        val an = AnchorNode(sceneView.engine, anchor).apply {
-            visibleTrackingStates = setOf(TrackingState.TRACKING, TrackingState.PAUSED); isEditable = false; isPositionEditable = false
-        }
+        val pos = if (hit != null) floatArrayOf(hit.hitPose.tx(), hit.hitPose.ty(), hit.hitPose.tz()) else {
+            val r = screenRay(frame, x, y) ?: return; floatArrayOf(r[0] + r[3] * 0.7f, r[1] + r[4] * 0.7f, r[2] + r[5] * 0.7f) }
+        val anchor = try { session.createAnchor(Pose.makeTranslation(pos[0], pos[1], pos[2])) } catch (e: Exception) { toast("Could not set the stage here"); return }
+        val an = AnchorNode(sceneView.engine, anchor).apply { visibleTrackingStates = setOf(TrackingState.TRACKING, TrackingState.PAUSED); isEditable = false; isPositionEditable = false }
         sceneView.addChildNode(an)
-        val lower = name.lowercase()
-        val mime = contentResolver.getType(uri) ?: ""
-        val item = try {
-            when {
-                mime.startsWith("video") || lower.matches(Regex(".*\\.(mp4|mkv|webm|mov|3gp)$")) -> makeVideo(an, uri)
-                mime.startsWith("image") || lower.matches(Regex(".*\\.(png|jpe?g|webp|bmp|gif)$")) -> makeImage(an, uri)
-                else -> makeModel(an, name, uri)
-            }
-        } catch (e: Exception) { Log.e(TAG, "open file", e); null }
-        if (item == null) { sceneView.removeChildNode(an); anchor.detach(); toast("Can't open $name"); return }
-        items += item; select(item)
-        pendingFile = null
+        val st = Node(sceneView.engine); an.addChildNode(st)
+        stageAnchor = an; stage = st
+        for (o in objs) { o.node = null; buildNode(o) }
         sceneView.planeRenderer.isVisible = false
-        SciFiSound.tap(2)
+        SciFiSound.open(); toast(if (hit != null) "Stage set. Tap ＋ ADD to start designing" else "Stage set in the air. Tap ＋ ADD to start designing")
     }
 
-    private fun makeModel(an: AnchorNode, name: String, uri: Uri): Item? {
-        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-        val glb = MeshImport.toGlb(name, bytes) ?: return null
-        val buf = ByteBuffer.allocateDirect(glb.size).order(ByteOrder.nativeOrder()).put(glb).also { it.rewind() }
-        val inst = sceneView.modelLoader.createModelInstance(buf)
-        val node = ModelNode(modelInstance = inst, scaleToUnits = 0.35f, centerOrigin = Position(0f, -1f, 0f)).apply { isEditable = false }
-        an.addChildNode(node)
-        return Item(an, node, "model")
+    /** Move the whole design to a new spot. */
+    private fun resetStage() {
+        stageAnchor?.let { an -> objs.forEach { o -> o.node?.let { n -> stage?.removeChildNode(n); n.destroy() }; o.node = null; o.builtMesh = null }
+            sceneView.removeChildNode(an); try { an.anchor.detach() } catch (_: Exception) {}; an.destroy() }
+        stageAnchor = null; stage = null; sceneView.planeRenderer.isVisible = true
+        toast("Tap a floor or table for the new stage")
     }
 
-    private fun makeImage(an: AnchorNode, uri: Uri): Item? {
-        val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return null
-        val wM = 0.6f; val hM = wM * bmp.height / bmp.width
-        val node = ImageNode(materialLoader = sceneView.materialLoader, bitmap = bmp, size = Size(wM, hM),
-            center = Position(0f, hM / 2f, 0.01f), normal = Direction(z = 1f)).apply { isEditable = false }
-        an.addChildNode(node)
-        return Item(an, node, "image", wM, hM)
-    }
-
-    private fun makeVideo(an: AnchorNode, uri: Uri): Item? {
-        val w = 960; val h = 540
-        val tv = android.view.TextureView(this).apply { layoutParams = FrameLayout.LayoutParams(w, h) }
-        mediaHost.addView(tv)
-        val player = MediaPlayer().apply {
-            setDataSource(this@MainActivity, uri); isLooping = true
-            setOnPreparedListener { it.start() }
-            setOnErrorListener { _, what, _ -> toast("Video error $what"); true }
-        }
-        tv.surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, a: Int, b: Int) { player.setSurface(android.view.Surface(st)); player.prepareAsync() }
-            override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, a: Int, b: Int) {}
-            override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture) = true
-            override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
-        }
-        val shot = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }
-        val wM = 0.9f; val hM = 0.506f
-        val node = ImageNode(materialLoader = sceneView.materialLoader, bitmap = shot, size = Size(wM, hM),
-            center = Position(0f, hM / 2f, 0.01f), normal = Direction(z = 1f)).apply { isEditable = false }
-        an.addChildNode(node)
-        return Item(an, node, "video", wM, hM, player, shot, tv)
-    }
-
-    private var frameTick = 0
-    /** Copies video frames onto their screens. */
-    private fun startRefresh() {
-        main.post(object : Runnable {
-            override fun run() {
-                for (it in items) if (it.tv != null && it.shot != null) try { it.tv.getBitmap(it.shot); (it.node as ImageNode).bitmap = it.shot } catch (_: Exception) {}
-                for ((it, w) in appWins) if (w.vd != null && w.tv.isAvailable) try {
-                    w.tv.getBitmap(w.frame); w.canvas.drawBitmap(w.frame, 0f, APP_BAR.toFloat(), null); (it.node as ImageNode).bitmap = it.shot!!
-                } catch (_: Exception) {}
-                if (frameTick++ % 6 == 0) for (it in items) if (it.kind.startsWith("holo:") && it.shot != null) try {
-                    when (it.kind) {
-                        "holo:clock" -> HoloDraw.clock(it.shot); "holo:calendar" -> HoloDraw.calendar(it.shot)
-                        "holo:note" -> HoloDraw.note(it.shot, noteText)
-                        "holo:timer" -> HoloDraw.timer(it.shot, timerAccum + if (timerRunning) SystemClock.uptimeMillis() - timerStart else 0L, timerRunning)
-                    }
-                    (it.node as ImageNode).bitmap = it.shot
-                } catch (_: Exception) {}
-                try { gameTick(0.04f) } catch (e: Exception) { Log.w(TAG, "game", e) }
-                main.postDelayed(this, 40)
-            }
-        })
-    }
-
-    /** Where a tap lands: on a wall (upright), on a floor/table, or in the air 1 m away. */
-    private fun poseAt(x: Float, y: Float, dist: Float = 1f): Pose? {
-        val frame = lastFrame ?: return null
-        val hit = surfaceHit(frame, x, y)
-        return hit?.let { h -> val n = h.hitPose.yAxis
-            if (abs(n[1]) < 0.5f) uprightPose(h.hitPose.translation, n) else Pose.makeTranslation(h.hitPose.tx(), h.hitPose.ty(), h.hitPose.tz()) }
-            ?: run { val r = screenRay(frame, x, y) ?: return null
-                uprightPose(floatArrayOf(r[0] + r[3] * dist, r[1] + r[4] * dist, r[2] + r[5] * dist), floatArrayOf(-r[3], 0f, -r[5])) }
-    }
-
-    private fun anchorAt(pose: Pose): AnchorNode? {
-        val a = try { sceneView.session?.createAnchor(pose) } catch (e: Exception) { null } ?: return null
-        return AnchorNode(sceneView.engine, a).apply { visibleTrackingStates = setOf(TrackingState.TRACKING, TrackingState.PAUSED); isEditable = false; isPositionEditable = false }
-            .also { sceneView.addChildNode(it) }
-    }
+    // =====================================================================================================
+    // Objects
+    // =====================================================================================================
 
     private fun glbBuffer(b: ByteArray) = ByteBuffer.allocateDirect(b.size).order(ByteOrder.nativeOrder()).put(b).also { it.rewind() }
 
-    // =====================================================================================================
-    // APPS: your real installed apps as floating screens (social, video, chat; never banking)
-    // =====================================================================================================
-
-    private fun openApps() {
-        when {
-            AppBridge.granted() -> chooseApp()
-            AppBridge.running() -> AppBridge.request(77)
-            else -> shizukuSetup()
-        }
+    private fun buildNode(o: Obj) {
+        val st = stage ?: return
+        if (o.node != null && o.builtMesh === o.mesh && o.builtMat == o.mat) { applyT(o); return }
+        o.node?.let { st.removeChildNode(it); it.destroy() }
+        val m = mats[o.mat]
+        val inst = sceneView.modelLoader.createModelInstance(glbBuffer(MeshImport.glb(o.mesh.pos, o.mesh.nor, m.rgb, m.metal, m.rough, m.emissive)))
+        val n = ModelNode(modelInstance = inst, scaleToUnits = null).apply { isEditable = false }
+        st.addChildNode(n); o.node = n; o.builtMesh = o.mesh; o.builtMat = o.mat
+        applyT(o)
     }
 
-    private fun shizukuSetup() {
-        val has = AppBridge.installed(this)
-        val msg = """To open your real apps (WhatsApp, YouTube, Instagram...) inside 3D Universe, a free helper app called Shizuku is needed. One-time setup:
+    private fun applyT(o: Obj) {
+        val n = o.node ?: return
+        n.position = Position(o.pos[0], o.pos[1], o.pos[2])
+        n.quaternion = Quaternion(o.rot[0], o.rot[1], o.rot[2], o.rot[3])
+        n.scale = Scale(o.scl[0], o.scl[1], o.scl[2])
+    }
 
-1. Install Shizuku from Play Store.
-2. Settings > About phone > Software information > tap Build number 7 times.
-3. Settings > Developer options > turn ON Wireless debugging.
-4. Open Shizuku > Start (via Wireless debugging) > Pairing, and follow its steps.
-5. Come back here and press APPS again, then tap Allow.
-
-After a phone restart, open Shizuku and press Start again."""
-        android.app.AlertDialog.Builder(this).setTitle("APPS: one-time setup").setMessage(msg)
-            .setPositiveButton(if (has) "Open Shizuku" else "Get Shizuku") { _, _ ->
-                try {
-                    if (has) startActivity(packageManager.getLaunchIntentForPackage(AppBridge.SHIZUKU_PKG))
-                    else try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${AppBridge.SHIZUKU_PKG}"))) }
-                    catch (_: Exception) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=${AppBridge.SHIZUKU_PKG}"))) }
-                } catch (e: Exception) { toast("Could not open: ${e.message}") }
+    private fun addMenu() {
+        if (stage == null) { toast("First tap a floor or table to set your stage"); return }
+        val names = arrayOf("Cube", "Sphere", "Cylinder", "Cone", "Pyramid", "Ring (torus)", "Plate", "Rod", "Wall panel")
+        android.app.AlertDialog.Builder(this).setTitle("Add shape").setItems(names) { _, i ->
+            val (mesh, size) = when (i) {
+                0 -> Shapes.box() to floatArrayOf(0.05f, 0.05f, 0.05f)
+                1 -> Shapes.sphere() to floatArrayOf(0.05f, 0.05f, 0.05f)
+                2 -> Shapes.cylinder() to floatArrayOf(0.05f, 0.06f, 0.05f)
+                3 -> Shapes.cone() to floatArrayOf(0.05f, 0.06f, 0.05f)
+                4 -> Shapes.pyramid() to floatArrayOf(0.05f, 0.05f, 0.05f)
+                5 -> Shapes.torus() to floatArrayOf(0.06f, 0.06f, 0.06f)
+                6 -> Shapes.box() to floatArrayOf(0.2f, 0.01f, 0.2f)
+                7 -> Shapes.cylinder(24) to floatArrayOf(0.01f, 0.2f, 0.01f)
+                else -> Shapes.box() to floatArrayOf(0.3f, 0.3f, 0.01f)
             }
-            .setNegativeButton("Later", null).show()
-    }
-
-    private fun chooseApp() {
-        val apps = AppBridge.listApps(this)
-        if (apps.isEmpty()) { toast("No apps found"); return }
-        android.app.AlertDialog.Builder(this).setTitle("Open an app in 3D").setItems(apps.map { it.label }.toTypedArray()) { _, i ->
-            pendingApp = apps[i]; sceneView.planeRenderer.isVisible = true; toast("Tap where to put ${apps[i].label}")
+            addObj(names[i].substringBefore(" ("), mesh, size)
         }.show()
     }
 
-    private fun barFrac() = APP_BAR.toFloat() / (APP_H + APP_BAR)
-
-    private fun drawBar(c: Canvas, label: String) {
-        val w = APP_W.toFloat(); val b = APP_BAR.toFloat()
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        p.shader = LinearGradient(0f, 0f, w, 0f, Color.rgb(8, 30, 60), Color.rgb(45, 12, 80), Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, w, b, p); p.shader = null
-        p.color = Color.rgb(80, 225, 255); p.strokeWidth = 4f; c.drawLine(0f, b - 2f, w, b - 2f, p)
-        p.textAlign = Paint.Align.CENTER; p.isFakeBoldText = true; p.textSize = 46f
-        c.drawText("◀", w * 0.075f, b * 0.7f, p)
-        c.drawText("⌨", w * 0.775f, b * 0.7f, p)
-        p.color = Color.rgb(255, 90, 120); c.drawText("✕", w * 0.925f, b * 0.7f, p)
-        p.color = Color.WHITE; p.textSize = 32f; c.drawText(label.take(18), w * 0.43f, b * 0.64f, p)
-    }
-
-    private fun placeApp(x: Float, y: Float) {
-        val e = pendingApp ?: return
-        val an = anchorAt(poseAt(x, y) ?: return) ?: run { toast("Could not place here"); return }
-        val tv = TextureView(this).apply { layoutParams = FrameLayout.LayoutParams(APP_W, APP_H) }
-        val frame = Bitmap.createBitmap(APP_W, APP_H, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(5, 10, 20)) }
-        val shot = Bitmap.createBitmap(APP_W, APP_H + APP_BAR, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(shot); drawBar(canvas, e.label); canvas.drawBitmap(frame, 0f, APP_BAR.toFloat(), null)
-        val hM = 0.8f; val wM = hM * APP_W / (APP_H + APP_BAR)
-        val node = ImageNode(materialLoader = sceneView.materialLoader, bitmap = shot, size = Size(wM, hM),
-            center = Position(0f, hM / 2f, 0.01f), normal = Direction(z = 1f)).apply { isEditable = false }
-        an.addChildNode(node)
-        val item = Item(an, node, "app", wM, hM, shot = shot)
-        val win = AppWin(e, tv, frame, canvas)
-        appWins[item] = win; items += item; select(item); focusedApp = item
-        tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, a: Int, b: Int) {
-                if (win.vd != null) return
-                st.setDefaultBufferSize(APP_W, APP_H)
-                val dm = getSystemService(DisplayManager::class.java)
-                val surface = Surface(st)
-                val vd = try { dm.createVirtualDisplay("3DU-${e.label}", APP_W, APP_H, APP_DPI, surface, 8 or 64 or 256) }
-                catch (ex: Exception) { Log.w(TAG, "vd flags", ex); try { dm.createVirtualDisplay("3DU-${e.label}", APP_W, APP_H, APP_DPI, surface, 8) } catch (ex2: Exception) { null } }
-                if (vd == null) { toast("Could not make a screen for ${e.label}"); return }
-                win.vd = vd; win.displayId = vd.display.displayId
-                AppBridge.launch(win.displayId, e)
-            }
-            override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, a: Int, b: Int) {}
-            override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture) = false
-            override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+    /** New object resting on the stage where the screen centre points. */
+    private fun addObj(name: String, mesh: Mesh, scl: FloatArray, at: FloatArray? = null) {
+        pushUndo()
+        val p = at ?: run {
+            val frame = lastFrame; val o = stageOrigin()
+            val c = if (frame != null && o != null) planeHit(frame, sceneView.width / 2f, sceneView.height * 0.45f, 0f) else null
+            val base = c ?: floatArrayOf(0f, 0f, 0f)
+            floatArrayOf(snapV(base[0]), -mesh.min[1] * scl[1], snapV(base[2]))
         }
-        mediaHost.addView(tv)
-        pendingApp = null; sceneView.planeRenderer.isVisible = false; SciFiSound.open()
+        val o = Obj(nextId++, "$name ${nextId - 1}", mesh, 0, p, floatArrayOf(0f, 0f, 0f, 1f), scl)
+        objs += o; buildNode(o); select(o); SciFiSound.open()
     }
 
-    /** Screen point -> (u, v) on an upright panel item (0..1, v from the top). */
-    private fun panelUV(it: Item, x: Float, y: Float): FloatArray? {
-        val frame = lastFrame ?: return null; val r = screenRay(frame, x, y) ?: return null
-        val n = it.node; val q = n.worldQuaternion; val qp = Pose(floatArrayOf(0f, 0f, 0f), floatArrayOf(q.x, q.y, q.z, q.w))
-        val nz = qp.zAxis; val ax = qp.xAxis; val ay = qp.yAxis; val o = n.worldPosition; val s = n.scale.x.coerceAtLeast(0.01f)
-        val den = r[3] * nz[0] + r[4] * nz[1] + r[5] * nz[2]; if (abs(den) < 1e-6f) return null
-        val t = ((o.x - r[0]) * nz[0] + (o.y - r[1]) * nz[1] + (o.z - r[2]) * nz[2]) / den; if (t <= 0f) return null
-        val hx = r[0] + r[3] * t - o.x; val hy = r[1] + r[4] * t - o.y; val hz = r[2] + r[5] * t - o.z
-        val u = (hx * ax[0] + hy * ax[1] + hz * ax[2]) / s / it.wM + 0.5f
-        val v = 1f - (hx * ay[0] + hy * ay[1] + hz * ay[2]) / s / it.hM
-        return floatArrayOf(u, v)
+    private fun select(o: Obj?) { sel = o }
+
+    private fun duplicate() {
+        val s = sel ?: return toast("Select something first")
+        pushUndo()
+        val step = maxOf(snap, 0.01f)
+        val o = Obj(nextId++, s.name.substringBeforeLast(' ') + " ${nextId - 1}", s.mesh, s.mat,
+            floatArrayOf(s.pos[0] + dim(s, 0) + step, s.pos[1], s.pos[2]), s.rot.copyOf(), s.scl.copyOf())
+        objs += o; buildNode(o); select(o)
     }
 
-    private fun appHit(x: Float, y: Float): Pair<Item, FloatArray>? {
-        val cam = lastFrame?.camera?.pose ?: return null
-        return appWins.keys.mapNotNull { it -> panelUV(it, x, y)?.takeIf { uv -> uv[0] in 0f..1f && uv[1] in 0f..1f }?.let { uv -> it to uv } }
-            .minByOrNull { (it, _) -> val w = it.node.worldPosition; (w.x - cam.tx()).let { d -> d * d } + (w.y - cam.ty()).let { d -> d * d } + (w.z - cam.tz()).let { d -> d * d } }
+    private fun deleteSel() {
+        val s = sel ?: return toast("Select something first")
+        pushUndo()
+        s.node?.let { stage?.removeChildNode(it); it.destroy() }
+        objs.remove(s); select(null); SciFiSound.close()
     }
 
-    private fun appPx(uv: FloatArray): IntArray {
-        val bf = barFrac()
-        return intArrayOf((uv[0].coerceIn(0f, 1f) * APP_W).toInt().coerceIn(0, APP_W - 1),
-            (((uv[1] - bf) / (1f - bf)).coerceIn(0f, 1f) * APP_H).toInt().coerceIn(0, APP_H - 1))
-    }
-
-    /** Your finger on the app screen becomes a real tap / scroll / long-press inside the app. */
-    private fun appGesture(it: Item, e: MotionEvent) {
-        val w = appWins[it] ?: return; if (w.displayId < 0) return
-        val a = appPx(appDownUV); val b = appPx(panelUV(it, e.x, e.y) ?: appDownUV)
-        val moved = hypot(e.x - downX, e.y - downY); val dur = e.eventTime - downT
-        when {
-            moved < 25f && dur < 500 -> AppBridge.tap(w.displayId, a[0], a[1])
-            moved < 25f -> AppBridge.swipe(w.displayId, a[0], a[1], a[0], a[1], dur.coerceAtLeast(700))
-            else -> AppBridge.swipe(w.displayId, a[0], a[1], b[0], b[1], dur.coerceIn(80, 700))
-        }
-    }
-
-    private fun barAction(it: Item, u: Float) {
-        val w = appWins[it] ?: return
-        when {
-            u < 0.15f -> if (w.displayId >= 0) { AppBridge.key(w.displayId, 4); SciFiSound.tap(1) }
-            u in 0.70f..0.85f -> { focusedApp = it; keyboard.open(); keyboard.preview = "→ ${w.entry.label}" }
-            u > 0.85f -> { select(it); removeSelected(); SciFiSound.close() }
-        }
-    }
-
-    // =====================================================================================================
-    // HOLO tools: clock, timer, note, calendar
-    // =====================================================================================================
-
-    private fun chooseHolo() {
-        val kinds = arrayOf("Clock", "Timer", "Note", "Calendar")
-        android.app.AlertDialog.Builder(this).setTitle("Holo tools").setItems(kinds) { _, i ->
-            pendingHolo = kinds[i].lowercase(); sceneView.planeRenderer.isVisible = true; toast("Tap where to put the ${kinds[i]}")
+    private fun colorMenu() {
+        val s = sel ?: return toast("Select something first")
+        android.app.AlertDialog.Builder(this).setTitle("Material").setItems(mats.map { it.name }.toTypedArray()) { _, i ->
+            pushUndo(); s.mat = i; buildNode(s)
         }.show()
     }
 
-    private fun placeHolo(x: Float, y: Float) {
-        val kind = pendingHolo ?: return
-        val an = anchorAt(poseAt(x, y) ?: return) ?: return
-        val bmp = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
-        val node = ImageNode(materialLoader = sceneView.materialLoader, bitmap = bmp, size = Size(0.35f, 0.35f),
-            center = Position(0f, 0.18f, 0.01f), normal = Direction(z = 1f)).apply { isEditable = false }
-        an.addChildNode(node)
-        val item = Item(an, node, "holo:$kind", 0.35f, 0.35f, shot = bmp)
-        items += item; select(item); pendingHolo = null; sceneView.planeRenderer.isVisible = false; SciFiSound.tap(4)
-    }
-
-    private fun toggleTimer() {
-        if (timerRunning) { timerAccum += SystemClock.uptimeMillis() - timerStart; timerRunning = false } else { timerStart = SystemClock.uptimeMillis(); timerRunning = true }
-        SciFiSound.tap(1)
-    }
-
-    // =====================================================================================================
-    // KEYBOARD: one-hand sci-fi keyboard; text goes into your Holo Note
-    // =====================================================================================================
-
-    private val flushTyped = Runnable { for (w in appWins.values) flushText(w) }
-    private fun flushText(w: AppWin) { if (w.typed.isNotEmpty() && w.displayId >= 0) { AppBridge.text(w.displayId, w.typed); w.typed = "" } }
-
-    private fun onKey(k: String) {
-        val w = focusedApp?.let { appWins[it] }
-        if (w != null && w.displayId >= 0) {
-            when (k) {
-                "\b" -> { flushText(w); AppBridge.key(w.displayId, 67) }
-                "\n" -> { flushText(w); AppBridge.key(w.displayId, 66) }
-                else -> { w.typed += k; main.removeCallbacks(flushTyped); main.postDelayed(flushTyped, 350) }
-            }
-            keyboard.preview = "→ ${w.entry.label}"
-            return
+    private fun sizeDialog() {
+        val s = sel ?: return toast("Select something first")
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(50, 20, 50, 0) }
+        val fields = (0..2).map { k ->
+            EditText(this).apply { hint = arrayOf("Width X (mm)", "Height Y (mm)", "Depth Z (mm)")[k]
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(fmt(dim(s, k)).replace(",", ".")) }.also { box.addView(it) }
         }
-        noteText = when (k) { "\b" -> noteText.dropLast(1); "\n" -> "$noteText "; else -> noteText + k }
-        keyboard.preview = noteText
-        if (items.none { it.kind == "holo:note" }) {
-            val frame = lastFrame ?: return
-            val c = floatArrayOf(sceneView.width / 2f, sceneView.height * 0.3f)
-            pendingHolo = "note"; placeHolo(c[0], c[1])
+        val posF = (0..2).map { k ->
+            EditText(this).apply { hint = arrayOf("Position X (mm)", "Position Y (mm)", "Position Z (mm)")[k]
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
+                setText(String.format(java.util.Locale.US, "%.1f", s.pos[k] * 1000f).replace(",", ".")) }.also { box.addView(it) }
         }
+        android.app.AlertDialog.Builder(this).setTitle("Exact size and position (mm)").setView(box)
+            .setPositiveButton("Apply") { _, _ ->
+                pushUndo()
+                for (k in 0..2) {
+                    fields[k].text.toString().toFloatOrNull()?.let { mm -> if (mm > 0 && s.mesh.size(k) > 1e-7f) s.scl[k] = mm / 1000f / s.mesh.size(k) }
+                    posF[k].text.toString().toFloatOrNull()?.let { mm -> s.pos[k] = mm / 1000f }
+                }
+                applyT(s)
+            }.setNegativeButton("Cancel", null).show()
     }
 
-    // =====================================================================================================
-    // SETTINGS
-    // =====================================================================================================
+    // ---------------------------------------------------------------- undo / redo
+    private fun snapshot() = State(objs.map { Snap(it.id, it.name, it.mesh, it.mat, it.pos.copyOf(), it.rot.copyOf(), it.scl.copyOf()) }, sel?.id ?: -1)
+    private fun pushUndo() { undo.addLast(snapshot()); if (undo.size > 80) undo.removeFirst(); redo.clear() }
+    private fun doUndo() { val s = undo.removeLastOrNull() ?: return toast("Nothing to undo"); redo.addLast(snapshot()); restore(s) }
+    private fun doRedo() { val s = redo.removeLastOrNull() ?: return toast("Nothing to redo"); undo.addLast(snapshot()); restore(s) }
 
-    private fun settings() {
-        val opts = arrayOf("Hand in front (depth): ${if (depthOn) "ON" else "OFF"}", "Show hand points: ${if (palmLink.showPoints) "ON" else "OFF"}",
-            "Clear 3D scan", "Remove everything placed", "Stop game")
-        android.app.AlertDialog.Builder(this).setTitle("Settings").setItems(opts) { _, i ->
-            when (i) {
-                0 -> { depthOn = !depthOn; toast("Depth ${if (depthOn) "ON" else "OFF"}") }
-                1 -> palmLink.showPoints = !palmLink.showPoints
-                2 -> vision.clear()
-                3 -> { while (items.isNotEmpty()) { select(items.last()); removeSelected() }; stopGame() }
-                4 -> stopGame()
-            }
-        }.show()
-    }
-
-    // =====================================================================================================
-    // GAMES: gravity orbs, block builder, racer, logic (tic-tac-toe)
-    // =====================================================================================================
-
-    private var gameMode: String? = null
-    private class Ball(val node: Node, val p: FloatArray, val v: FloatArray)
-    private val balls = mutableListOf<Ball>()
-    private val blocks = mutableListOf<Node>()
-    private var car: Node? = null; private val carPos = FloatArray(3); private var carYaw = 0f; private var carSpeed = 0f
-    private var board: ImageNode? = null; private var boardBmp: Bitmap? = null; private val cells = IntArray(9); private var boardStatus = "Your turn"
-    private val neonColors = listOf(floatArrayOf(0.3f, 0.9f, 1f), floatArrayOf(0.7f, 0.4f, 1f), floatArrayOf(1f, 0.4f, 0.6f), floatArrayOf(0.4f, 1f, 0.5f), floatArrayOf(1f, 0.8f, 0.3f))
-    private var colorIdx = 0
-
-    private fun chooseGame() {
-        val games = arrayOf("Gravity Orbs", "Block Builder (engineering)", "Holo Racer", "Logic: Tic-Tac-Toe", "Stop game")
-        android.app.AlertDialog.Builder(this).setTitle("AR Games").setItems(games) { _, i ->
-            stopGame()
-            gameMode = when (i) { 0 -> "gravity"; 1 -> "blocks"; 2 -> "race"; 3 -> "ttt"; else -> null }
-            if (gameMode == "race") startRace()
-            if (gameMode == "blocks" || gameMode == "ttt") sceneView.planeRenderer.isVisible = true
-        }.show()
-    }
-
-    private fun stopGame() {
-        balls.forEach { sceneView.removeChildNode(it.node); it.node.destroy() }; balls.clear()
-        blocks.forEach { b -> (b.parent as? AnchorNode)?.let { sceneView.removeChildNode(it); try { it.anchor.detach() } catch (_: Exception) {} } }; blocks.clear()
-        car?.let { sceneView.removeChildNode(it); it.destroy() }; car = null
-        board?.let { b -> (b.parent as? AnchorNode)?.let { sceneView.removeChildNode(it); try { it.anchor.detach() } catch (_: Exception) {} } }; board = null
-        joystick.visibility = View.GONE; gameMode = null; sceneView.planeRenderer.isVisible = false
-    }
-
-    private fun floorY(): Float {
-        val planes = sceneView.session?.getAllTrackables(Plane::class.java)?.filter { it.trackingState == TrackingState.TRACKING && it.type == Plane.Type.HORIZONTAL_UPWARD_FACING }
-        val cam = lastFrame?.camera?.pose
-        return planes?.minByOrNull { it.centerPose.ty() }?.centerPose?.ty() ?: ((cam?.ty() ?: 0f) - 1.3f)
-    }
-
-    private fun gameTap(x: Float, y: Float) {
-        when (gameMode) {
-            "gravity" -> throwOrb(x, y)
-            "blocks" -> placeBlock(x, y)
-            "ttt" -> boardTap(x, y)
+    private fun restore(st: State) {
+        val old = objs.associateBy { it.id }; val keep = st.objs.map { it.id }.toSet()
+        for (o in objs) if (o.id !in keep) o.node?.let { stage?.removeChildNode(it); it.destroy() }
+        objs.clear()
+        for (sn in st.objs) {
+            val o = old[sn.id]?.also { it.name = sn.name; it.mesh = sn.mesh; it.mat = sn.mat; sn.pos.copyInto(it.pos); it.rot = sn.rot.copyOf(); sn.scl.copyInto(it.scl) }
+                ?: Obj(sn.id, sn.name, sn.mesh, sn.mat, sn.pos.copyOf(), sn.rot.copyOf(), sn.scl.copyOf())
+            objs += o; buildNode(o)
         }
-    }
-
-    private fun throwOrb(x: Float, y: Float) {
-        val frame = lastFrame ?: return; val r = screenRay(frame, x, y) ?: return
-        val inst = sceneView.modelLoader.createModelInstance(glbBuffer(MeshImport.sphereGlb(0.05f, neonColors[colorIdx++ % neonColors.size], emissive = true)))
-        val node = ModelNode(modelInstance = inst, scaleToUnits = null).apply { isEditable = false }
-        sceneView.addChildNode(node)
-        val p = floatArrayOf(r[0] + r[3] * 0.3f, r[1] + r[4] * 0.3f, r[2] + r[5] * 0.3f)
-        val v = floatArrayOf(r[3] * 3.2f, r[4] * 3.2f + 1.5f, r[5] * 3.2f)
-        balls += Ball(node, p, v); SciFiSound.tap(colorIdx)
-        if (balls.size > 30) balls.removeAt(0).let { sceneView.removeChildNode(it.node); it.node.destroy() }
-    }
-
-    private fun placeBlock(x: Float, y: Float) {
-        val size = 0.1f
-        val frame = lastFrame ?: return; val vp = vpMatrix(frame)
-        val onTop = blocks.mapNotNull { b -> project(vp, b.worldPosition)?.let { b to hypot(it.x - x, it.y - y) } }.filter { it.second < 70f }.minByOrNull { it.second }?.first
-        val pose = if (onTop != null) { val w = onTop.worldPosition; Pose.makeTranslation(w.x, w.y + size, w.z) }
-        else { val h = surfaceHit(frame, x, y) ?: return; val t = h.hitPose
-            Pose.makeTranslation(Math.round(t.tx() / size) * size, t.ty() + size / 2f, Math.round(t.tz() / size) * size) }
-        val an = anchorAt(pose) ?: return
-        val inst = sceneView.modelLoader.createModelInstance(glbBuffer(MeshImport.boxGlb(size * 0.98f, size * 0.98f, size * 0.98f, neonColors[colorIdx++ % neonColors.size], 0.3f, 0.3f, emissive = true)))
-        val node = ModelNode(modelInstance = inst, scaleToUnits = null).apply { isEditable = false }
-        an.addChildNode(node); blocks += node; SciFiSound.tap(blocks.size)
-    }
-
-    private fun startRace() {
-        val frame = lastFrame ?: run { toast("Look at the floor first"); return }
-        val cam = frame.camera.pose; val f = cam.zAxis
-        carPos[0] = cam.tx() - f[0] * 1.2f; carPos[2] = cam.tz() - f[2] * 1.2f; carPos[1] = floorY()
-        carYaw = Math.toDegrees(kotlin.math.atan2(-f[0].toDouble(), -f[2].toDouble())).toFloat(); carSpeed = 0f
-        val root = Node(sceneView.engine)
-        fun part(b: ByteArray, x: Float, y: Float, z: Float) { val n = ModelNode(modelInstance = sceneView.modelLoader.createModelInstance(glbBuffer(b)), scaleToUnits = null).apply { position = Position(x, y, z); isEditable = false }; root.addChildNode(n) }
-        part(MeshImport.boxGlb(0.16f, 0.05f, 0.32f, floatArrayOf(0.1f, 0.8f, 1f), 0.6f, 0.2f, emissive = true), 0f, 0.05f, 0f)
-        part(MeshImport.boxGlb(0.12f, 0.04f, 0.12f, floatArrayOf(0.1f, 0.1f, 0.2f), 0.2f, 0.1f), 0f, 0.095f, 0.02f)
-        for ((wx, wz) in listOf(-0.085f to 0.1f, 0.085f to 0.1f, -0.085f to -0.1f, 0.085f to -0.1f))
-            part(MeshImport.boxGlb(0.03f, 0.05f, 0.05f, floatArrayOf(0.05f, 0.05f, 0.05f), 0f, 0.8f), wx, 0.025f, wz)
-        sceneView.addChildNode(root); car = root; joystick.visibility = View.VISIBLE
-    }
-
-    private fun gameTick(dt: Float) {
-        if (gameMode == "gravity" && balls.isNotEmpty()) {
-            val fy = floorY(); val r = 0.05f
-            for (b in balls) {
-                b.v[1] -= 9.8f * dt
-                for (k in 0..2) b.p[k] += b.v[k] * dt
-                if (b.p[1] - r < fy) { b.p[1] = fy + r; b.v[1] = -b.v[1] * 0.62f; b.v[0] *= 0.92f; b.v[2] *= 0.92f
-                    if (abs(b.v[1]) > 0.6f) SciFiSound.tap(2) }
-            }
-            for (i in balls.indices) for (j in i + 1 until balls.size) {            // orb collisions
-                val a = balls[i]; val c = balls[j]
-                val dx = c.p[0] - a.p[0]; val dy = c.p[1] - a.p[1]; val dz = c.p[2] - a.p[2]; val d = sqrt(dx * dx + dy * dy + dz * dz)
-                if (d in 1e-4f..(2 * r)) { val nx = dx / d; val ny = dy / d; val nz = dz / d; val push = (2 * r - d) / 2
-                    a.p[0] -= nx * push; a.p[1] -= ny * push; a.p[2] -= nz * push; c.p[0] += nx * push; c.p[1] += ny * push; c.p[2] += nz * push
-                    val rel = (c.v[0] - a.v[0]) * nx + (c.v[1] - a.v[1]) * ny + (c.v[2] - a.v[2]) * nz
-                    if (rel < 0) { a.v[0] += rel * nx; a.v[1] += rel * ny; a.v[2] += rel * nz; c.v[0] -= rel * nx; c.v[1] -= rel * ny; c.v[2] -= rel * nz } }
-            }
-            for (b in balls) b.node.worldPosition = Position(b.p[0], b.p[1], b.p[2])
-        }
-        if (gameMode == "race") car?.let { c ->
-            val target = joystick.throttle * (if (joystick.boost) 2.4f else 1.2f)
-            carSpeed += (target - carSpeed) * 0.08f
-            carYaw -= joystick.steer * carSpeed * 110f * dt
-            val a = Math.toRadians(carYaw.toDouble())
-            carPos[0] += (-kotlin.math.sin(a) * carSpeed * dt).toFloat(); carPos[2] += (-kotlin.math.cos(a) * carSpeed * dt).toFloat()
-            carPos[1] += (floorY() - carPos[1]) * 0.1f
-            c.worldPosition = Position(carPos[0], carPos[1], carPos[2])
-            c.worldRotation = io.github.sceneview.math.Rotation(0f, carYaw, 0f)
-        }
-    }
-
-    // ---- logic game
-    private fun boardTap(x: Float, y: Float) {
-        val b = board
-        if (b == null) {
-            val frame = lastFrame ?: return; val h = surfaceHit(frame, x, y) ?: run { toast("Tap a table or the floor"); return }
-            val an = anchorAt(Pose.makeTranslation(h.hitPose.tx(), h.hitPose.ty() + 0.005f, h.hitPose.tz())) ?: return
-            val bmp = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888)
-            cells.fill(0); boardStatus = "Your turn: you are X"; HoloDraw.board(bmp, cells, boardStatus)
-            val node = ImageNode(materialLoader = sceneView.materialLoader, bitmap = bmp, size = Size(0.4f, 0.4f), center = Position(), normal = Direction(z = 1f)).apply {
-                rotation = io.github.sceneview.math.Rotation(x = -90f); isEditable = false }
-            an.addChildNode(node); board = node; boardBmp = bmp; sceneView.planeRenderer.isVisible = false
-            return
-        }
-        val uv = boardUV(b, x, y) ?: return
-        if (uv[0] !in 0f..1f || uv[1] !in 0f..1f) return
-        val m = 0.12f; val cx = ((uv[0] - m) / (1 - 2 * m) * 3).toInt(); val cy = ((uv[1] - m) / (1 - 2 * m) * 3).toInt()
-        if (cx !in 0..2 || cy !in 0..2) return
-        if (winner(cells) != 0 || cells.none { it == 0 }) { cells.fill(0); boardStatus = "New game: you are X"; redrawBoard(); return }
-        val i = cy * 3 + cx; if (cells[i] != 0) return
-        cells[i] = 1; SciFiSound.tap(i)
-        if (winner(cells) == 0 && cells.any { it == 0 }) { cells[bestMove(cells)] = 2 }
-        boardStatus = when (winner(cells)) { 1 -> "YOU WIN!  tap to play again"; 2 -> "AI WINS  tap to play again"; else -> if (cells.none { it == 0 }) "DRAW  tap to play again" else "Your turn" }
-        redrawBoard()
-    }
-    private fun redrawBoard() { val bmp = boardBmp ?: return; HoloDraw.board(bmp, cells, boardStatus); board?.bitmap = bmp }
-    private val lines = arrayOf(intArrayOf(0, 1, 2), intArrayOf(3, 4, 5), intArrayOf(6, 7, 8), intArrayOf(0, 3, 6), intArrayOf(1, 4, 7), intArrayOf(2, 5, 8), intArrayOf(0, 4, 8), intArrayOf(2, 4, 6))
-    private fun winner(c: IntArray): Int { for (l in lines) if (c[l[0]] != 0 && c[l[0]] == c[l[1]] && c[l[1]] == c[l[2]]) return c[l[0]]; return 0 }
-    private fun bestMove(c: IntArray): Int {
-        fun mm(turn: Int): Int { val w = winner(c); if (w == 2) return 1; if (w == 1) return -1; if (c.none { it == 0 }) return 0
-            var best = if (turn == 2) -2 else 2
-            for (i in 0 until 9) if (c[i] == 0) { c[i] = turn; val v = mm(3 - turn); c[i] = 0; best = if (turn == 2) maxOf(best, v) else minOf(best, v) }
-            return best }
-        var bi = c.indexOfFirst { it == 0 }; var bv = -2
-        for (i in 0 until 9) if (c[i] == 0) { c[i] = 2; val v = mm(1); c[i] = 0; if (v > bv) { bv = v; bi = i } }
-        return bi
-    }
-    /** Screen point -> (u, v) on the flat board. */
-    private fun boardUV(n: Node, x: Float, y: Float): FloatArray? {
-        val frame = lastFrame ?: return null; val r = screenRay(frame, x, y) ?: return null
-        val q = n.worldQuaternion; val qp = Pose(floatArrayOf(0f, 0f, 0f), floatArrayOf(q.x, q.y, q.z, q.w))
-        val nz = qp.zAxis; val ax = qp.xAxis; val ay = qp.yAxis; val c = n.worldPosition
-        val den = r[3] * nz[0] + r[4] * nz[1] + r[5] * nz[2]; if (abs(den) < 1e-6f) return null
-        val t = ((c.x - r[0]) * nz[0] + (c.y - r[1]) * nz[1] + (c.z - r[2]) * nz[2]) / den
-        val hx = r[0] + r[3] * t - c.x; val hy = r[1] + r[4] * t - c.y; val hz = r[2] + r[5] * t - c.z
-        return floatArrayOf((hx * ax[0] + hy * ax[1] + hz * ax[2]) / 0.4f + 0.5f, 0.5f - (hx * ay[0] + hy * ay[1] + hz * ay[2]) / 0.4f)
+        select(objs.firstOrNull { it.id == st.sel })
     }
 
     // =====================================================================================================
-    // Select / rotate / scale / lock / delete
-    // =====================================================================================================
-
-    private fun select(i: Item?) {
-        selected = i
-        toolbar.visibility = if (i != null) View.VISIBLE else View.GONE
-        lockBtn.text = if (i?.locked == true) "🔒" else "🔓"
-    }
-
-    private fun rotate(pitchDeg: Float, yawDeg: Float) {
-        val n = selected?.node ?: return; if (selected!!.locked) return
-        val q = n.worldQuaternion
-        val dq = if (yawDeg != 0f) axisQuat(0f, 1f, 0f, yawDeg) else {
-            val cam = lastFrame?.camera?.pose ?: return; val x = cam.xAxis; axisQuat(x[0], x[1], x[2], pitchDeg)
-        }
-        val r = qMul(dq, floatArrayOf(q.x, q.y, q.z, q.w))
-        n.worldQuaternion = dev.romainguy.kotlin.math.Quaternion(r[0], r[1], r[2], r[3])
-    }
-
-    private fun scale(f: Float) {
-        val n = selected?.node ?: return; if (selected!!.locked) return
-        n.scale = Scale((n.scale.x * f).coerceIn(0.05f, 40f))
-    }
-
-    private fun toggleLock() {
-        val s = selected ?: return
-        s.locked = !s.locked; lockBtn.text = if (s.locked) "🔒" else "🔓"
-        toast(if (s.locked) "Locked in place" else "Unlocked: you can move it again")
-    }
-
-    private fun removeSelected() {
-        val s = selected ?: return
-        s.player?.release(); s.tv?.let { mediaHost.removeView(it) }
-        appWins.remove(s)?.let { w -> try { w.vd?.release() } catch (_: Exception) {}; mediaHost.removeView(w.tv) }
-        if (focusedApp == s) focusedApp = null
-        sceneView.removeChildNode(s.anchorNode); try { s.anchorNode.anchor.detach() } catch (_: Exception) {}
-        s.anchorNode.destroy(); items.remove(s); select(items.lastOrNull())
-    }
-
-    // =====================================================================================================
-    // Touch: tap = place / select, 1 finger = move, 2 fingers = scale + turn
+    // Touch (one thumb): tap = select, drag anywhere = move / turn / scale the selection, 2 fingers = size + turn
     // =====================================================================================================
 
     private var downX = 0f; private var downY = 0f; private var downT = 0L; private var multi = false
-    private var dragging: Item? = null; private var span0 = 0f; private var ang0 = 0f
+    private var dragging = false; private var dragPushed = false
+    private var lastX = 0f; private var lastY = 0f
+    private var pos0 = FloatArray(3); private var rot0 = floatArrayOf(0f, 0f, 0f, 1f); private var scl0 = FloatArray(3)
+    private var startHit: FloatArray? = null; private var startS = 0f; private var accAngle = 0f
+    private var span0 = 0f; private var ang0 = 0f
 
     private fun onTouch(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downX = e.x; downY = e.y; downT = e.eventTime; multi = false
-                if (pendingFile == null && pendingHolo == null && pendingApp == null && gameMode == null) appHit(e.x, e.y)?.let { (it, uv) ->
-                    select(it); focusedApp = it
-                    if (uv[1] < barFrac()) { appBar = true; barU = uv[0]; if (barU in 0.15f..0.70f && !it.locked) beginMove(it) }
-                    else { appTouch = it; appDownUV = uv }
-                    return true
+                downX = e.x; downY = e.y; downT = e.eventTime; multi = false; dragging = false; dragPushed = false; lastX = e.x; lastY = e.y
+                if (stage != null && mode == "draw") { strokePts.clear(); addStrokeTouch(e.x, e.y) }
+                else if (stage != null) {
+                    pickObj(e.x, e.y)?.let { if (it !== sel) select(it) }
+                    sel?.let { beginDrag(it, e.x, e.y) }
                 }
-                if (pendingFile == null && pendingHolo == null && gameMode == null) pick(e.x, e.y)?.let { select(it); if (!it.locked) beginMove(it) }
             }
-            MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) { multi = true; appTouch = null; appBar = false; endMove(); span0 = span(e); ang0 = angle(e) }
+            MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
+                multi = true; strokePts.clear()
+                sel?.let { s -> pushUndo(); span0 = span(e); ang0 = angle(e); scl0 = s.scl.copyOf(); rot0 = s.rot.copyOf() }
+            }
             MotionEvent.ACTION_MOVE -> {
-                if (e.pointerCount >= 2 && selected?.locked == false) {
-                    val sp = span(e); val an = angle(e)
-                    if (span0 > 10f) scale(sp / span0)
-                    rotate(0f, -(an - ang0)); span0 = sp; ang0 = an
-                } else if (dragging != null && hypot(e.x - downX, e.y - downY) > 12f) moveTo(e.x, e.y)
-            }
-            MotionEvent.ACTION_POINTER_UP -> span0 = 0f
-            MotionEvent.ACTION_UP -> {
-                val tap = !multi && hypot(e.x - downX, e.y - downY) < 25f && e.eventTime - downT < 400
-                appTouch?.let { it -> appTouch = null; appGesture(it, e); return true }
-                if (appBar) { appBar = false; endMove(); if (tap) selected?.let { barAction(it, barU) }; return true }
-                endMove()
-                if (tap) {
-                    when {
-                        pendingFile != null -> placePending(e.x, e.y)
-                        pendingHolo != null -> placeHolo(e.x, e.y)
-                        pendingApp != null -> placeApp(e.x, e.y)
-                        gameMode != null -> gameTap(e.x, e.y)
-                        else -> { val it = pick(e.x, e.y); if (it == null) select(null) else { if (it.kind != "app") focusedApp = null; if (it.kind == "holo:timer") toggleTimer() } }
-                    }
+                if (e.pointerCount >= 2) sel?.let { s ->
+                    if (span0 > 10f) { val f = span(e) / span0; for (k in 0..2) s.scl[k] = (scl0[k] * f).coerceIn(0.0002f, 200f) }
+                    val q = axisQuat(0f, 1f, 0f, -(angle(e) - ang0)); s.rot = qMul(q, rot0); applyT(s)
+                } else if (mode == "draw" && stage != null) addStrokeTouch(e.x, e.y)
+                else if (sel != null && !multi && hypot(e.x - downX, e.y - downY) > 10f) {
+                    if (!dragPushed) { pushUndo(); dragPushed = true }
+                    dragging = true; dragTo(sel!!, e.x, e.y)
                 }
+                lastX = e.x; lastY = e.y
             }
-            MotionEvent.ACTION_CANCEL -> { endMove(); appTouch = null; appBar = false }
+            MotionEvent.ACTION_UP -> {
+                val tap = !multi && hypot(e.x - downX, e.y - downY) < 25f && e.eventTime - downT < 450
+                when {
+                    stage == null -> if (tap) placeStage(e.x, e.y)
+                    mode == "draw" && !multi && strokePts.size >= 3 -> finishStroke(false)
+                    tap -> { strokePts.clear(); select(pickObj(e.x, e.y)) }
+                }
+                if (dragging) sel?.let { applyT(it) }
+                dragging = false; strokePts.takeIf { mode != "draw" }?.clear()
+            }
+            MotionEvent.ACTION_CANCEL -> { dragging = false; strokePts.clear() }
         }
         return true
     }
@@ -900,106 +493,219 @@ After a phone restart, open Shizuku and press Start again."""
     private fun span(e: MotionEvent) = hypot(e.getX(1) - e.getX(0), e.getY(1) - e.getY(0))
     private fun angle(e: MotionEvent) = Math.toDegrees(kotlin.math.atan2((e.getY(1) - e.getY(0)).toDouble(), (e.getX(1) - e.getX(0)).toDouble())).toFloat()
 
-    // ---- moving: on surfaces when you point at one, otherwise in the air at the same distance
-    private var moveDist = 1f; private var moveHit: HitResult? = null
-    private fun beginMove(i: Item) {
-        dragging = i; moveHit = null
-        lastFrame?.camera?.pose?.let { c -> val w = i.node.worldPosition; moveDist = sqrt((w.x - c.tx()).let { it * it } + (w.y - c.ty()).let { it * it } + (w.z - c.tz()).let { it * it }).coerceIn(0.3f, 5f) }
+    private fun beginDrag(s: Obj, x: Float, y: Float) {
+        pos0 = s.pos.copyOf(); rot0 = s.rot.copyOf(); scl0 = s.scl.copyOf(); accAngle = 0f
+        val frame = lastFrame ?: return
+        startHit = null; startS = 0f
+        if (mode == "move") {
+            if (axis == -1) startHit = planeHit(frame, x, y, s.pos[1])
+            else axisParam(frame, x, y, s.pos, axis)?.let { startS = it; startHit = floatArrayOf(0f, 0f, 0f) }
+        }
     }
 
-    private fun moveTo(x: Float, y: Float) {
-        val i = dragging ?: return; val frame = lastFrame ?: return
-        val hit = surfaceHit(frame, x, y)?.takeIf { it.distance < moveDist + 0.5f }
-        val target = if (hit != null) { moveHit = hit; floatArrayOf(hit.hitPose.tx(), hit.hitPose.ty(), hit.hitPose.tz()) }
-        else { moveHit = null; val r = screenRay(frame, x, y) ?: return; floatArrayOf(r[0] + r[3] * moveDist, r[1] + r[4] * moveDist, r[2] + r[5] * moveDist) }
-        val c = i.node.worldPosition; val k = 0.4f
-        i.node.worldPosition = Position(c.x + (target[0] - c.x) * k, c.y + (target[1] - c.y) * k, c.z + (target[2] - c.z) * k)
+    private fun dragTo(s: Obj, x: Float, y: Float) {
+        val frame = lastFrame ?: return
+        when (mode) {
+            "move" -> {
+                val sh = startHit ?: return
+                if (axis == -1) {
+                    val h = planeHit(frame, x, y, pos0[1]) ?: return
+                    s.pos[0] = snapV(pos0[0] + h[0] - sh[0]); s.pos[2] = snapV(pos0[2] + h[2] - sh[2])
+                } else {
+                    val t = axisParam(frame, x, y, pos0, axis) ?: return
+                    s.pos[axis] = snapV(pos0[axis] + t - startS)
+                }
+            }
+            "turn" -> {
+                accAngle += (x - lastX) * 0.4f + (if (axis == 0 || axis == 2) (y - lastY) * 0.4f else 0f)
+                val a = if (snap > 0f) (accAngle / 15f).roundToInt() * 15f else accAngle
+                val ax = if (axis == -1) 1 else axis
+                val q = axisQuat(if (ax == 0) 1f else 0f, if (ax == 1) 1f else 0f, if (ax == 2) 1f else 0f, a)
+                s.rot = qMul(q, rot0)
+            }
+            "scale" -> {
+                val f = exp(((x - downX) - (y - downY)) * 0.004f)
+                for (k in 0..2) if (axis == -1 || axis == k) {
+                    var v = scl0[k] * f
+                    if (snap > 0f && s.mesh.size(k) > 1e-7f) { val d = maxOf(snap, (v * s.mesh.size(k) / snap).roundToInt() * snap); v = d / s.mesh.size(k) }
+                    s.scl[k] = v.coerceIn(0.0002f, 200f)
+                }
+            }
+        }
+        applyT(s)
     }
 
-    /** Lock the new spot to the real world with a fresh anchor. */
-    private fun endMove() {
-        val i = dragging ?: return; dragging = null
-        val session = sceneView.session ?: return
-        val w = i.node.worldPosition; val q = i.node.worldQuaternion
-        val a = try { session.createAnchor(Pose(floatArrayOf(w.x, w.y, w.z), floatArrayOf(0f, 0f, 0f, 1f))) } catch (e: Exception) { return }
-        val old = i.anchorNode.anchor
-        i.anchorNode.anchor = a; try { old.detach() } catch (_: Exception) {}
-        i.node.position = Position(); i.node.worldQuaternion = q
+    private fun snapV(v: Float) = if (snap > 0f) (v / snap).roundToInt() * snap else v
+
+    // =====================================================================================================
+    // DRAW: strokes on the stage (touch) or in the air (pinch)
+    // =====================================================================================================
+
+    private val strokePts = ArrayList<FloatArray>()     // stage coordinates
+    private var strokeInAir = false
+
+    private fun addStrokeTouch(x: Float, y: Float) {
+        val frame = lastFrame ?: return
+        val p = planeHit(frame, x, y, 0f) ?: return
+        strokeInAir = false; addStrokePoint(p)
     }
 
-    private fun pick(x: Float, y: Float, maxPx: Float = 200f): Item? {
-        val frame = lastFrame ?: return null
-        val vp = vpMatrix(frame)
-        return items.mapNotNull { it to (project(vp, it.node.worldPosition) ?: return@mapNotNull null) }
-            .map { (it, p) -> it to hypot(p.x - x, p.y - y) }.filter { it.second < maxPx }.minByOrNull { it.second }?.first
+    private fun addStrokePoint(p: FloatArray) {
+        val last = strokePts.lastOrNull()
+        if (last == null || dist(last, p) > 0.003f) strokePts += p
+    }
+
+    private fun finishStroke(air: Boolean) {
+        val pts = smooth(resample(strokePts.toList(), 0.004f))
+        strokePts.clear()
+        if (pts.size < 3) return
+        val closed = !air && dist(pts.first(), pts.last()) < 0.03f && pathLen(pts) > 0.08f
+        val mesh = if (closed) Shapes.prism(resample(pts, maxOf(0.003f, pathLen(pts) / 150f)).dropLast(1).map { floatArrayOf(it[0], it[2]) }, 0.02f)
+                   else Shapes.tube(if (air) pts else pts.map { floatArrayOf(it[0], it[1] + 0.004f, it[2]) }, 0.004f)
+        if (mesh == null || mesh.triangles == 0) { toast("Could not make a shape from that line"); return }
+        val (m, c) = mesh.centred()
+        addObj(if (closed) "Solid" else "Tube", m, floatArrayOf(1f, 1f, 1f), c)
+        toast(if (closed) "Solid made. Use SIZE mm to set its height" else "Tube made")
+    }
+
+    private fun dist(a: FloatArray, b: FloatArray) = sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]))
+    private fun pathLen(p: List<FloatArray>) = (1 until p.size).sumOf { dist(p[it - 1], p[it]).toDouble() }.toFloat()
+
+    private fun resample(p: List<FloatArray>, step: Float): List<FloatArray> {
+        if (p.size < 2) return p
+        val out = arrayListOf(p[0]); var carry = 0f
+        for (i in 1 until p.size) {
+            val a = p[i - 1]; val b = p[i]; val l = dist(a, b); var t = step - carry
+            while (t <= l) { val f = t / l; out += floatArrayOf(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f); t += step }
+            carry = l - (t - step)
+        }
+        if (dist(out.last(), p.last()) > step * 0.3f) out += p.last()
+        return out
+    }
+
+    private fun smooth(p: List<FloatArray>): List<FloatArray> {
+        if (p.size < 5) return p
+        return p.indices.map { i -> if (i == 0 || i == p.size - 1) p[i] else {
+            val lo = maxOf(0, i - 2); val hi = minOf(p.size - 1, i + 2); val n = hi - lo + 1
+            floatArrayOf((lo..hi).sumOf { p[it][0].toDouble() }.toFloat() / n, (lo..hi).sumOf { p[it][1].toDouble() }.toFloat() / n, (lo..hi).sumOf { p[it][2].toDouble() }.toFloat() / n) } }
     }
 
     // =====================================================================================================
-    // Hands: palm menu + pinch to grab / move / turn 360
+    // Hand (one hand): pinch near an object = grab and move it in 3D; in DRAW, pinch = draw a tube in the air
     // =====================================================================================================
 
-    private val kbPinch = booleanArrayOf(false, false)
-    private var holding = false; private var grabHandQ: FloatArray? = null; private var grabObjQ: FloatArray? = null
+    private var pinched = false; private var grabDist = 0f; private var grabOff = FloatArray(3)
 
     private fun onHand(pts: List<PointF>?, g: HandGesture) {
-        val h = hands
-        palmLink.update(pts, g, h?.secondHand)
-        if (pts == null) { if (holding) { holding = false; endMove() }; return }
-        val handsNow = listOfNotNull(pts, h?.secondHand)
-        if (music.visibility == View.VISIBLE) {
-            handsNow.forEachIndexed { idx, hp -> val ps0 = hypot(hp[0].x - hp[9].x, hp[0].y - hp[9].y).coerceAtLeast(1f)
-                music.air(idx, hp[8], hypot(hp[4].x - hp[8].x, hp[4].y - hp[8].y) / ps0 < 0.28f) }
-            return
-        }
-        if (keyboard.isOpen) {
-            var hover: PointF? = null
-            handsNow.forEachIndexed { idx, hp -> val ps0 = hypot(hp[0].x - hp[9].x, hp[0].y - hp[9].y).coerceAtLeast(1f)
-                val r = hypot(hp[4].x - hp[8].x, hp[4].y - hp[8].y) / ps0
-                if (keyboard.contains(hp[8].x, hp[8].y) && hover == null) hover = hp[8]
-                if (!kbPinch[idx] && r < 0.28f) { kbPinch[idx] = true; keyboard.airPress(PointF((hp[4].x + hp[8].x) / 2, (hp[4].y + hp[8].y) / 2)) }
-                else if (kbPinch[idx] && r > 0.45f) kbPinch[idx] = false }
-            keyboard.hoverAt(hover)
-            if (hover != null) return
-        }
-        val ps = hypot(pts[0].x - pts[9].x, pts[0].y - pts[9].y).coerceAtLeast(1f)
-        val pinch = hypot(pts[4].x - pts[8].x, pts[4].y - pts[8].y) / ps
-        val pp = PointF((pts[4].x + pts[8].x) / 2f, (pts[4].y + pts[8].y) / 2f)
-        if (!holding && pinch < 0.30f) {
-            pick(pp.x, pp.y, 260f)?.takeIf { !it.locked }?.let { holding = true; select(it); beginMove(it); grabHandQ = null }
-        } else if (holding && pinch > 0.50f) { holding = false; endMove() }
-        if (holding) {
-            moveTo(pp.x, pp.y)
-            val i = dragging ?: return
-            val world = h?.mainWorld; val cam = lastFrame?.camera?.pose
-            if (world != null && cam != null) handWorldQuat(world, cam)?.let { hq ->
-                if (grabHandQ == null) { grabHandQ = hq; val q = i.node.worldQuaternion; grabObjQ = floatArrayOf(q.x, q.y, q.z, q.w) }
-                val target = qMul(qMul(hq, qInv(grabHandQ!!)), grabObjQ!!)
-                val q = i.node.worldQuaternion
-                val s = qSlerp(floatArrayOf(q.x, q.y, q.z, q.w), target, 0.35f)
-                i.node.worldQuaternion = dev.romainguy.kotlin.math.Quaternion(s[0], s[1], s[2], s[3])
+        if (pts == null) { overlay.finger = null; if (pinched) endPinch(); return }
+        val palm = hypot(pts[0].x - pts[9].x, pts[0].y - pts[9].y).coerceAtLeast(1f)
+        val r = hypot(pts[4].x - pts[8].x, pts[4].y - pts[8].y) / palm
+        val pp = PointF((pts[4].x + pts[8].x) / 2, (pts[4].y + pts[8].y) / 2)
+        overlay.finger = if (r < 0.45f) pp else pts[8]; overlay.pinching = pinched
+        val frame = lastFrame ?: return; val o = stageOrigin() ?: return
+        if (!pinched && r < 0.28f) {
+            pinched = true
+            if (mode == "draw") { strokePts.clear(); strokeInAir = true; grabDist = camDist(frame, o, floatArrayOf(0f, 0.05f, 0f)) }
+            else {
+                val vp = vpMatrix(frame)
+                val near = objs.mapNotNull { ob -> project(vp, o[0] + ob.pos[0], o[1] + ob.pos[1], o[2] + ob.pos[2])?.let { ob to hypot(it.x - pp.x, it.y - pp.y) } }
+                    .filter { it.second < 220f }.minByOrNull { it.second }?.first
+                if (near != null) {
+                    select(near); pushUndo()
+                    grabDist = camDist(frame, o, near.pos)
+                    val hp = rayAt(frame, pp.x, pp.y, grabDist) ?: return
+                    grabOff = floatArrayOf(near.pos[0] - hp[0], near.pos[1] - hp[1], near.pos[2] - hp[2])
+                } else pinched = false
+            }
+        } else if (pinched && r > 0.45f) endPinch()
+        else if (pinched) {
+            val hp = rayAt(frame, pp.x, pp.y, grabDist) ?: return
+            if (mode == "draw") addStrokePoint(hp)
+            else sel?.let { s ->
+                for (k in 0..2) if (axis == -1 || axis == k) {
+                    val t = hp[k] + grabOff[k]; s.pos[k] = snapV(s.pos[k] + (t - s.pos[k]) * 0.5f)
+                }
+                applyT(s)
             }
         }
     }
 
+    private fun endPinch() { pinched = false; overlay.pinching = false; if (mode == "draw" && strokeInAir && strokePts.size >= 3) finishStroke(true) else if (mode == "draw") strokePts.clear() }
+
+    private fun camDist(frame: Frame, o: FloatArray, local: FloatArray): Float {
+        val c = frame.camera.pose
+        return sqrt((o[0] + local[0] - c.tx()).let { it * it } + (o[1] + local[1] - c.ty()).let { it * it } + (o[2] + local[2] - c.tz()).let { it * it }).coerceIn(0.15f, 4f)
+    }
+
+    /** Point along the screen ray at a distance, in stage coordinates. */
+    private fun rayAt(frame: Frame, x: Float, y: Float, d: Float): FloatArray? {
+        val r = screenRay(frame, x, y) ?: return null; val o = stageOrigin() ?: return null
+        return floatArrayOf(r[0] + r[3] * d - o[0], r[1] + r[4] * d - o[1], r[2] + r[5] * d - o[2])
+    }
+
     // =====================================================================================================
-    // Geometry helpers
+    // Picking and geometry helpers (stage coordinates = world minus stage origin, no rotation)
     // =====================================================================================================
+
+    private fun toStage(o: Obj, l: FloatArray): FloatArray {
+        val r = qRot(o.rot, floatArrayOf(l[0] * o.scl[0], l[1] * o.scl[1], l[2] * o.scl[2]))
+        return floatArrayOf(r[0] + o.pos[0], r[1] + o.pos[1], r[2] + o.pos[2])
+    }
+
+    private fun pickObj(x: Float, y: Float): Obj? {
+        val frame = lastFrame ?: return null; val r = screenRay(frame, x, y) ?: return null; val so = stageOrigin() ?: return null
+        var best: Obj? = null; var bestT = Float.MAX_VALUE
+        for (o in objs) {
+            val inv = qInv(o.rot)
+            val p = qRot(inv, floatArrayOf(r[0] - so[0] - o.pos[0], r[1] - so[1] - o.pos[1], r[2] - so[2] - o.pos[2]))
+            val d = qRot(inv, floatArrayOf(r[3], r[4], r[5]))
+            for (k in 0..2) { val s = o.scl[k].coerceAtLeast(1e-6f); p[k] /= s; d[k] /= s }
+            var t0 = -Float.MAX_VALUE; var t1 = Float.MAX_VALUE; var ok = true
+            val pad = 0.08f
+            for (k in 0..2) {
+                val lo = o.mesh.min[k] - pad * o.mesh.size(k).coerceAtLeast(1e-4f); val hi = o.mesh.max[k] + pad * o.mesh.size(k).coerceAtLeast(1e-4f)
+                if (abs(d[k]) < 1e-9f) { if (p[k] < lo || p[k] > hi) { ok = false; break } }
+                else { var a = (lo - p[k]) / d[k]; var b = (hi - p[k]) / d[k]; if (a > b) { val tt = a; a = b; b = tt }; t0 = maxOf(t0, a); t1 = minOf(t1, b); if (t0 > t1) { ok = false; break } }
+            }
+            if (ok && t1 > 0 && t0 < bestT) { bestT = t0; best = o }
+        }
+        return best
+    }
+
+    /** Where the screen ray meets the horizontal plane at stage height h (stage coordinates). */
+    private fun planeHit(frame: Frame, x: Float, y: Float, h: Float): FloatArray? {
+        val r = screenRay(frame, x, y) ?: return null; val o = stageOrigin() ?: return null
+        if (abs(r[4]) < 1e-5f) return null
+        val t = (o[1] + h - r[1]) / r[4]; if (t <= 0f || t > 20f) return null
+        return floatArrayOf(r[0] + r[3] * t - o[0], h, r[2] + r[5] * t - o[2])
+    }
+
+    /** Position along a stage axis through p closest to the screen ray. */
+    private fun axisParam(frame: Frame, x: Float, y: Float, p: FloatArray, k: Int): Float? {
+        val r = screenRay(frame, x, y) ?: return null; val o = stageOrigin() ?: return null
+        val a = floatArrayOf(if (k == 0) 1f else 0f, if (k == 1) 1f else 0f, if (k == 2) 1f else 0f)
+        val w0 = floatArrayOf(o[0] + p[0] - r[0], o[1] + p[1] - r[1], o[2] + p[2] - r[2])
+        val b = a[0] * r[3] + a[1] * r[4] + a[2] * r[5]
+        val d = a[0] * w0[0] + a[1] * w0[1] + a[2] * w0[2]; val e = r[3] * w0[0] + r[4] * w0[1] + r[5] * w0[2]
+        val den = 1f - b * b; if (den < 1e-4f) return null
+        return p[k] + (b * e - d) / den
+    }
 
     private fun surfaceHit(frame: Frame, x: Float, y: Float): HitResult? {
         val hits = frame.hitTest(x, y)
-        return hits.firstOrNull { h -> val t = h.trackable; t is Plane && t.trackingState == TrackingState.TRACKING && t.isPoseInPolygon(h.hitPose) }
+        return hits.firstOrNull { h -> val t = h.trackable; t is Plane && t.trackingState == TrackingState.TRACKING && t.isPoseInPolygon(h.hitPose) && t.type != Plane.Type.VERTICAL }
             ?: hits.firstOrNull { h -> val t = h.trackable; t is DepthPoint || (t is Point && t.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL) }
     }
 
     private fun vpMatrix(frame: Frame): FloatArray {
         val view = FloatArray(16); val proj = FloatArray(16); val vp = FloatArray(16)
-        frame.camera.getViewMatrix(view, 0); frame.camera.getProjectionMatrix(proj, 0, 0.05f, 50f)
+        frame.camera.getViewMatrix(view, 0); frame.camera.getProjectionMatrix(proj, 0, 0.02f, 50f)
         Matrix.multiplyMM(vp, 0, proj, 0, view, 0); return vp
     }
 
-    private fun project(vp: FloatArray, w: Position): PointF? {
-        val o = FloatArray(4); Matrix.multiplyMV(o, 0, vp, 0, floatArrayOf(w.x, w.y, w.z, 1f), 0)
-        if (o[3] <= 0f) return null
+    private fun project(vp: FloatArray, x: Float, y: Float, z: Float): PointF? {
+        val o = FloatArray(4); Matrix.multiplyMV(o, 0, vp, 0, floatArrayOf(x, y, z, 1f), 0)
+        if (o[3] <= 0.01f) return null
         return PointF((o[0] / o[3] * 0.5f + 0.5f) * sceneView.width, (1f - (o[1] / o[3] * 0.5f + 0.5f)) * sceneView.height)
     }
 
@@ -1012,12 +718,6 @@ After a phone restart, open Shizuku and press Start again."""
         return floatArrayOf(a[0], a[1], a[2], d[0] / l, d[1] / l, d[2] / l)
     }
 
-    /** Pose whose Z = normal (horizontal part) and Y = world up. */
-    private fun uprightPose(pos: FloatArray, n: FloatArray): Pose {
-        var nx = n[0]; var nz = n[2]; val l = sqrt(nx * nx + nz * nz).coerceAtLeast(1e-4f); nx /= l; nz /= l
-        return Pose(pos, quatFromBasis(nz, 0f, -nx, 0f, 1f, 0f, nx, 0f, nz))
-    }
-
     private fun axisQuat(x: Float, y: Float, z: Float, deg: Float): FloatArray {
         val h = Math.toRadians(deg / 2.0); val s = kotlin.math.sin(h).toFloat()
         return floatArrayOf(x * s, y * s, z * s, kotlin.math.cos(h).toFloat())
@@ -1027,31 +727,80 @@ After a phone restart, open Shizuku and press Start again."""
         a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
         a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2])
     private fun qInv(q: FloatArray) = floatArrayOf(-q[0], -q[1], -q[2], q[3])
-    private fun qSlerp(a: FloatArray, bIn: FloatArray, t: Float): FloatArray {
-        var b = bIn; if (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] < 0) b = FloatArray(4) { -bIn[it] }
-        val r = FloatArray(4) { a[it] + (b[it] - a[it]) * t }; val l = sqrt(r.sumOf { (it * it).toDouble() }).toFloat()
-        return FloatArray(4) { r[it] / l }
+    private fun qRot(q: FloatArray, v: FloatArray): FloatArray {
+        val r = qMul(qMul(q, floatArrayOf(v[0], v[1], v[2], 0f)), qInv(q)); return floatArrayOf(r[0], r[1], r[2])
     }
 
-    private fun handWorldQuat(w: List<FloatArray>, cam: Pose): FloatArray? {
-        fun v(i: Int) = floatArrayOf(w[i][0], -w[i][1], -w[i][2])
-        val p0 = v(0); val p5 = v(5); val p9 = v(9); val p17 = v(17)
-        var y = floatArrayOf(p9[0] - p0[0], p9[1] - p0[1], p9[2] - p0[2]); val yl = sqrt(y.sumOf { (it * it).toDouble() }).toFloat(); if (yl < 1e-5f) return null
-        y = FloatArray(3) { y[it] / yl }
-        var x = floatArrayOf(p17[0] - p5[0], p17[1] - p5[1], p17[2] - p5[2]); val d = x[0] * y[0] + x[1] * y[1] + x[2] * y[2]
-        x = FloatArray(3) { x[it] - y[it] * d }; val xl = sqrt(x.sumOf { (it * it).toDouble() }).toFloat(); if (xl < 1e-5f) return null
-        x = FloatArray(3) { x[it] / xl }
-        val z = floatArrayOf(x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0])
-        return qMul(cam.rotationQuaternion, quatFromBasis(x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2]))
+    // =====================================================================================================
+    // SAVE (STL / GLB) and OPEN (STL / OBJ)
+    // =====================================================================================================
+
+    private fun bakedParts(): List<Exporter.Part> = objs.map { o ->
+        val n = o.mesh.pos.size / 3; val p = FloatArray(n * 3); val nn = FloatArray(n * 3)
+        for (i in 0 until n) {
+            val w = toStage(o, floatArrayOf(o.mesh.pos[i * 3], o.mesh.pos[i * 3 + 1], o.mesh.pos[i * 3 + 2]))
+            w.copyInto(p, i * 3)
+            val nv = qRot(o.rot, floatArrayOf(o.mesh.nor[i * 3] / o.scl[0], o.mesh.nor[i * 3 + 1] / o.scl[1], o.mesh.nor[i * 3 + 2] / o.scl[2]))
+            val l = sqrt(nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2]).coerceAtLeast(1e-9f)
+            nn[i * 3] = nv[0] / l; nn[i * 3 + 1] = nv[1] / l; nn[i * 3 + 2] = nv[2] / l
+        }
+        val m = mats[o.mat]; Exporter.Part(o.name, p, nn, m.rgb, m.metal, m.rough, m.emissive)
     }
 
-    /** Quaternion from basis columns X, Y, Z. */
-    private fun quatFromBasis(m00: Float, m10: Float, m20: Float, m01: Float, m11: Float, m21: Float, m02: Float, m12: Float, m22: Float): FloatArray {
-        val tr = m00 + m11 + m22
-        return if (tr > 0) { val s = sqrt(tr + 1f) * 2f; floatArrayOf((m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25f * s) }
-        else if (m00 > m11 && m00 > m22) { val s = sqrt(1f + m00 - m11 - m22) * 2f; floatArrayOf(0.25f * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s) }
-        else if (m11 > m22) { val s = sqrt(1f + m11 - m00 - m22) * 2f; floatArrayOf((m01 + m10) / s, 0.25f * s, (m12 + m21) / s, (m02 - m20) / s) }
-        else { val s = sqrt(1f + m22 - m00 - m11) * 2f; floatArrayOf((m02 + m20) / s, (m12 + m21) / s, 0.25f * s, (m10 - m01) / s) }
+    private fun exportMenu() {
+        if (objs.isEmpty()) return toast("Nothing to save yet")
+        val opts = arrayOf("STL • 3D print / CNC (mm)", "GLB • AR, Blender, web (with colours)", "Both")
+        android.app.AlertDialog.Builder(this).setTitle("Save design to Downloads/3D Universe").setItems(opts) { _, i ->
+            val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+            Thread {
+                try {
+                    val parts = bakedParts(); val saved = ArrayList<String>()
+                    if (i == 0 || i == 2) saved += saveDownload("design_$stamp.stl", Exporter.stl(parts))
+                    if (i == 1 || i == 2) saved += saveDownload("design_$stamp.glb", Exporter.glb(parts))
+                    runOnUiThread { toast("Saved: ${saved.joinToString(", ")}"); SciFiSound.open() }
+                } catch (e: Exception) { Log.e(TAG, "save", e); runOnUiThread { toast("Save failed: ${e.message}") } }
+            }.start()
+        }.show()
+    }
+
+    private fun saveDownload(name: String, data: ByteArray): String {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val v = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name); put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/3D Universe")
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: throw java.io.IOException("cannot create file")
+            contentResolver.openOutputStream(uri)!!.use { it.write(data) }
+            return "Download/3D Universe/$name"
+        }
+        val f = java.io.File(getExternalFilesDir(null), name); f.writeBytes(data); return f.path
+    }
+
+    private fun importFile(uri: Uri) {
+        if (stage == null) return toast("First tap a floor or table to set your stage")
+        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "model"
+        Thread {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw java.io.IOException("cannot read")
+                val pn = MeshImport.parseMesh(name, bytes)
+                runOnUiThread {
+                    if (pn == null) { toast("Open STL or OBJ to edit. GLB editing comes in a later stage"); return@runOnUiThread }
+                    var mesh = Mesh(pn.first, pn.second)
+                    val big = maxOf(mesh.size(0), mesh.size(1), mesh.size(2))
+                    val unit = if (big > 5f) 0.001f else 1f                       // STL in mm -> metres
+                    // files are usually Z-up: turn to Y-up
+                    val p = FloatArray(mesh.pos.size); val n = FloatArray(mesh.nor.size)
+                    for (i in 0 until mesh.pos.size / 3) {
+                        p[i * 3] = mesh.pos[i * 3] * unit; p[i * 3 + 1] = mesh.pos[i * 3 + 2] * unit; p[i * 3 + 2] = -mesh.pos[i * 3 + 1] * unit
+                        n[i * 3] = mesh.nor[i * 3]; n[i * 3 + 1] = mesh.nor[i * 3 + 2]; n[i * 3 + 2] = -mesh.nor[i * 3 + 1]
+                    }
+                    mesh = Mesh(p, n).centred().first
+                    addObj(name.substringBeforeLast('.'), mesh, floatArrayOf(1f, 1f, 1f))
+                    sel?.let { s -> s.pos[1] = -mesh.min[1]; applyT(s) }
+                    toast("$name: ${fmt(mesh.size(0))} × ${fmt(mesh.size(1))} × ${fmt(mesh.size(2))} mm")
+                }
+            } catch (e: Exception) { Log.e(TAG, "open", e); runOnUiThread { toast("Can't open $name") } }
+        }.start()
     }
 
     // =====================================================================================================
@@ -1080,7 +829,7 @@ After a phone restart, open Shizuku and press Start again."""
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
-    override fun onDestroy() { hands?.close(); appWins.values.forEach { try { it.vd?.release() } catch (_: Exception) {} }; AppBridge.close(); try { Shizuku.removeRequestPermissionResultListener(shizukuListener) } catch (_: Throwable) {}; if (::synth.isInitialized) synth.release(); items.forEach { it.player?.release() }; super.onDestroy() }
+    override fun onDestroy() { hands?.close(); super.onDestroy() }
 
     companion object { private const val TAG = "3DU" }
 }

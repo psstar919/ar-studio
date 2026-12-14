@@ -21,6 +21,13 @@ object MeshImport {
         }
     }
 
+    /** STL / OBJ as editable triangles (positions + normals). GLB is not editable here. */
+    fun parseMesh(name: String, bytes: ByteArray): Pair<FloatArray, FloatArray>? {
+        val lower = name.lowercase()
+        if (lower.endsWith(".glb") || lower.endsWith(".gltf") || isGlb(bytes)) return null
+        return if (lower.endsWith(".obj")) obj(String(bytes)) else stl(bytes)
+    }
+
     private fun isGlb(b: ByteArray) = b.size > 4 && b[0] == 'g'.code.toByte() && b[1] == 'l'.code.toByte() && b[2] == 'T'.code.toByte() && b[3] == 'F'.code.toByte()
 
     // ---------- STL

@@ -3,7 +3,7 @@ name: Build APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main, universe3d-android, universe3d-v2 ]
+    branches: [ main, universe3d-android, universe3d-v2, studio ]
 
 permissions:
   contents: write
@@ -48,8 +48,8 @@ jobs:
       - name: Publish APK (direct phone download)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: universe3d-v2-apps-${{ github.run_number }}
-          name: 3D Universe v2 + Apps (build ${{ github.run_number }})
+          tag_name: studio-stage1-${{ github.run_number }}
+          name: 3D Universe Studio, Stage 1 Create (build ${{ github.run_number }})
           target_commitish: ${{ github.sha }}
           make_latest: false
           files: 3DUniverseAR.apk
